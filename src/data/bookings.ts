@@ -145,7 +145,11 @@ export const deleteStoredBooking = (id: string): Booking[] => {
 export const getBlockedSlots = (date: string): string[] => {
   if (!date) return [];
   const bookings = getStoredBookings();
-  return bookings
-    .filter((b) => b.date === date && b.status === "confirmada")
-    .map((b) => b.timeSlot);
+  return Array.from(
+    new Set(
+      bookings
+        .filter((b) => b.date === date && b.status !== "cancelada")
+        .map((b) => b.timeSlot)
+    )
+  );
 };

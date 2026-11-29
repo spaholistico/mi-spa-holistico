@@ -724,6 +724,33 @@ function formatTimeSlot12h(timeStr) {
   return `${h.toString().padStart(2, "0")}:${m} ${ampm}`;
 }
 
+// Consultar horarios ocupados/reservados para una fecha específica (público para el calendario)
+app.get('/api/citas/ocupadas', async (req, res) => {
+  const { fecha } = req.query;
+  if (!fecha) {
+    return res.status(400).json({ error: 'El parámetro fecha (YYYY-MM-DD) es requerido.' });
+  }
+
+  try {
+    const result = await pool.query(
+      `SELECT hora_cita, estado
+       FROM citas
+       WHERE fecha_cita = $1
+         AND COALESCE(estado, 'pendiente') <> 'cancelada'`,
+      [String(fecha)]
+    );
+
+    const uniqueSlots = Array.from(
+      new Set(result.rows.map((r) => formatTimeSlot12h(r.hora_cita)))
+    );
+
+    res.json({ status: 'success', fecha: String(fecha), ocupados: uniqueSlots });
+  } catch (error) {
+    console.error('Error al consultar horarios ocupados:', error);
+    res.status(500).json({ error: 'Error al consultar disponibilidad.' });
+  }
+});
+
 // Listar todas las citas (para el panel del administrador/terapeuta)
 app.get('/api/citas', async (req, res) => {
   try {

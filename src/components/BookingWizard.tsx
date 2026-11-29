@@ -190,14 +190,61 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
     setBookingCode(code);
 
     const depositNum = selectedTreatment ? selectedTreatment.price * 0.5 : 15;
+    const finalClientName = clientName.trim() || currentUser?.name || "Cliente";
+    const finalClientPhone = clientPhone.trim() || currentUser?.phone || "No especificado";
+    const finalClientEmail = currentUser?.email || "";
+
+    // 1. Convertimos el ID del tratamiento a número entero si existe
+    const servicioId = typeof selectedTreatment?.id === 'number' 
+      ? selectedTreatment.id 
+      : parseInt(selectedTreatment?.id || '0', 10) || null;
+
+    // 2. Preparamos los datos para backend
+    const datosCita = {
+      usuario_id: currentUser?.id || null,
+      servicio_id: servicioId,
+      servicio_nombre: selectedTreatment?.name,
+      cliente_nombre: finalClientName,
+      cliente_telefono: finalClientPhone,
+      cliente_email: finalClientEmail,
+      fecha_cita: selectedDate,
+      hora_cita: selectedTimeSlot,
+      metodo_pago: 'pago_movil',
+      referencia_pago: clientRef.trim() || 'N/A',
+      comprobante_url: finalReceiptUrl || (receiptFile ? receiptFile.name : ''),
+      codigo_reserva: code,
+      notas: `Reserva web para ${finalClientName}. Tel: ${finalClientPhone}. Ref: ${clientRef.trim() || 'N/A'}`
+    };
+
+    let backendCitaId: string | null = null;
+    try {
+      const API_URL = getApiUrl();
+
+      const res = await fetch(`${API_URL}/api/citas`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(datosCita),
+      });
+
+      if (res.ok) {
+        const json = await res.json();
+        if (json?.data?.id) {
+          backendCitaId = `db-${json.data.id}`;
+        }
+      }
+    } catch (error) {
+      console.warn('Backend no disponible, cita guardada localmente con éxito:', error);
+    }
 
     // Registrar la reserva en el almacén local accesible para la Lic. Miriam
     const newBooking: Booking = {
-      id: "book-" + Date.now().toString(),
+      id: backendCitaId || "book-" + Date.now().toString(),
       bookingCode: code,
-      clientName: clientName.trim() || "Cliente",
-      clientPhone: clientPhone.trim() || "No especificado",
-      clientEmail: currentUser?.email,
+      clientName: finalClientName,
+      clientPhone: finalClientPhone,
+      clientEmail: finalClientEmail,
       treatmentId: selectedTreatment?.id || "servicio-general",
       treatmentName: selectedTreatment?.name || "Servicio Spa Holístico",
       category: selectedTreatment?.category,
@@ -209,41 +256,11 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
       paymentRef: clientRef.trim() || "N/A",
       receiptUrl: finalReceiptUrl || (receiptFile ? receiptFile.name : undefined),
       status: "pendiente",
+      notes: datosCita.notas,
       createdAt: new Date().toISOString(),
     };
 
     addStoredBooking(newBooking);
-
-    // 1. Convertimos el ID del tratamiento a número entero si existe
-    const servicioId = typeof selectedTreatment?.id === 'number' 
-      ? selectedTreatment.id 
-      : parseInt(selectedTreatment?.id || '1', 10) || 1;
-
-    // 2. Preparamos los datos para backend
-    const datosCita = {
-      usuario_id: (currentUser as any)?.id || 1,
-      servicio_id: servicioId,
-      fecha_cita: selectedDate,
-      hora_cita: selectedTimeSlot,
-      metodo_pago: 'pago_movil',
-      referencia_pago: clientRef,
-      comprobante_url: finalReceiptUrl || (receiptFile ? receiptFile.name : ''),
-      codigo_reserva: code
-    };
-
-    try {
-      const API_URL = getApiUrl();
-
-      await fetch(`${API_URL}/api/citas`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(datosCita),
-      });
-    } catch (error) {
-      console.warn('Backend no disponible, cita guardada localmente con éxito:', error);
-    }
 
     setCurrentStep(6);
   };

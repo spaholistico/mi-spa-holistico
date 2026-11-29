@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from "react";
+import React, { useState, useRef, useEffect, useCallback } from "react";
 import { HolisticProduct, resetStoredProducts } from "../data/products";
 import { ServiceCategory, Treatment, resetStoredServices } from "../data/services";
 import { AdminProfile, getStoredAdminProfile, saveStoredAdminProfile } from "../data/adminProfile";
@@ -312,6 +312,7 @@ export const AdminLandingPage: React.FC<AdminLandingPageProps> = ({
   const [bookingFilter, setBookingFilter] = useState<"todas" | "pendiente" | "confirmada" | "cancelada">("todas");
   const [bookingSearch, setBookingSearch] = useState("");
   const [editingBooking, setEditingBooking] = useState<Booking | null>(null);
+  const [isSyncingCitas, setIsSyncingCitas] = useState(false);
 
   // Edit booking modal fields
   const [bDate, setBDate] = useState("");
@@ -322,6 +323,69 @@ export const AdminLandingPage: React.FC<AdminLandingPageProps> = ({
   const [bStatus, setBStatus] = useState<"pendiente" | "confirmada" | "cancelada">("pendiente");
   const [bNotes, setBNotes] = useState("");
 
+  // Sincronizar citas del backend PostgreSQL como fuente de verdad
+  const syncBackendCitas = useCallback(async () => {
+    setIsSyncingCitas(true);
+    try {
+      const res = await fetch(`${getApiUrl()}/api/citas`);
+      if (res.ok) {
+        const json = await res.json();
+        if (json?.data && Array.isArray(json.data)) {
+          const backendBookings: Booking[] = json.data.map((c: any) => {
+            const rawCode = c.codigo_reserva || (c.notas && c.notas.match(/#MSH-[0-9]+/)?.[0]);
+            const cleanCode = rawCode 
+              ? rawCode.replace("-2026-", "-")
+              : `#MSH-${(c.id || "").toString().padStart(3, "0")}`;
+
+            let formattedDate = "";
+            if (c.fecha_cita) {
+              if (typeof c.fecha_cita === "string") {
+                formattedDate = c.fecha_cita.split("T")[0];
+              } else {
+                const d = new Date(c.fecha_cita);
+                formattedDate = `${d.getFullYear()}-${(d.getMonth() + 1).toString().padStart(2, '0')}-${d.getDate().toString().padStart(2, '0')}`;
+              }
+            }
+
+            return {
+              id: `db-${c.id}`,
+              bookingCode: cleanCode,
+              clientName: c.cliente_nombre || "Paciente",
+              clientPhone: c.cliente_telefono || "No especificado",
+              clientEmail: c.cliente_email,
+              treatmentId: c.servicio_id?.toString() || "1",
+              treatmentName: c.servicio_nombre || "Tratamiento Spa",
+              date: formattedDate,
+              timeSlot: c.hora_cita || "09:00 AM",
+              price: Number(c.servicio_precio) || 30,
+              deposit: Number(c.servicio_abono) || 15,
+              paymentMethod: c.metodo_pago || "Pago Móvil",
+              paymentRef: c.referencia_pago || "N/A",
+              receiptUrl: c.comprobante_url,
+              status: (c.estado as any) || "pendiente",
+              notes: c.notas || "",
+              createdAt: c.fecha_reserva || new Date().toISOString(),
+            };
+          });
+
+          // Conservar reservas creadas offline que aún no han subido al backend
+          const current = getStoredBookings();
+          const localOnly = current.filter(
+            (b) => !b.id.startsWith("db-") && !backendBookings.some((bk) => bk.bookingCode === b.bookingCode)
+          );
+
+          const allMerged = [...backendBookings, ...localOnly];
+          saveStoredBookings(allMerged);
+          setBookings(allMerged);
+        }
+      }
+    } catch (e) {
+      console.warn("Backend no disponible para sincronización de citas:", e);
+    } finally {
+      setIsSyncingCitas(false);
+    }
+  }, []);
+
   useEffect(() => {
     const handleUpdate = () => {
       setBookings(getStoredBookings());
@@ -329,70 +393,26 @@ export const AdminLandingPage: React.FC<AdminLandingPageProps> = ({
     window.addEventListener("msh_bookings_updated", handleUpdate);
     window.addEventListener("storage", handleUpdate);
 
-    // Sincronizar citas del backend PostgreSQL si está disponible
-    const syncBackendCitas = async () => {
-      try {
-        const res = await fetch(`${getApiUrl()}/api/citas`);
-        if (res.ok) {
-          const json = await res.json();
-          if (json?.data && Array.isArray(json.data) && json.data.length > 0) {
-            const current = getStoredBookings();
-            const merged = [...current];
-            let addedAny = false;
-
-            json.data.forEach((c: any) => {
-              // Generar o usar código con formato limpio #MSH-XXX
-              const rawCode = c.codigo_reserva || (c.notas && c.notas.match(/#MSH-[0-9]+/)?.[0]);
-              const cleanCode = rawCode 
-                ? rawCode.replace("-2026-", "-")
-                : `#MSH-${(c.id || "").toString().padStart(3, "0")}`;
-
-              const alreadyExists = merged.some(
-                (b) => b.id === `db-${c.id}` || b.id === c.id?.toString() || b.bookingCode === cleanCode
-              );
-
-              if (!alreadyExists) {
-                addedAny = true;
-                merged.push({
-                  id: `db-${c.id}`,
-                  bookingCode: cleanCode,
-                  clientName: c.cliente_nombre || "Paciente",
-                  clientPhone: c.cliente_telefono || "No especificado",
-                  clientEmail: c.cliente_email,
-                  treatmentId: c.servicio_id?.toString() || "1",
-                  treatmentName: c.servicio_nombre || "Tratamiento Spa",
-                  date: c.fecha_cita ? new Date(c.fecha_cita).toISOString().split("T")[0] : "",
-                  timeSlot: c.hora_cita || "09:00 AM",
-                  price: Number(c.servicio_precio) || 30,
-                  deposit: Number(c.servicio_abono) || 15,
-                  paymentMethod: c.metodo_pago || "Pago Móvil",
-                  paymentRef: c.referencia_pago || "N/A",
-                  receiptUrl: c.comprobante_url,
-                  status: (c.estado as any) || "pendiente",
-                  notes: c.notas || "",
-                  createdAt: c.fecha_reserva || new Date().toISOString(),
-                });
-              }
-            });
-
-            if (addedAny) {
-              saveStoredBookings(merged);
-              setBookings(merged);
-            }
-          }
-        }
-      } catch (e) {
-        console.warn("Backend no disponible para sincronización de citas:", e);
-      }
-    };
-
     syncBackendCitas();
+
+    // Auto-actualizar cada 15 segundos para recibir citas nuevas de clientes en tiempo real
+    const interval = setInterval(() => {
+      syncBackendCitas();
+    }, 15000);
 
     return () => {
       window.removeEventListener("msh_bookings_updated", handleUpdate);
       window.removeEventListener("storage", handleUpdate);
+      clearInterval(interval);
     };
-  }, []);
+  }, [syncBackendCitas]);
+
+  // Si el usuario cambia a la pestaña de citas, sincronizar de inmediato
+  useEffect(() => {
+    if (activeSection === "bookings") {
+      syncBackendCitas();
+    }
+  }, [activeSection, syncBackendCitas]);
 
   const pendingBookingsCount = bookings.filter((b) => b.status === "pendiente").length;
 
@@ -409,25 +429,62 @@ export const AdminLandingPage: React.FC<AdminLandingPageProps> = ({
     return matchesStatus && matchesSearch;
   });
 
-  const handleConfirmReservation = (id: string, clientName: string, date: string, time: string) => {
+  const handleConfirmReservation = async (id: string, clientName: string, date: string, time: string) => {
+    // 1. Sincronizar con backend PostgreSQL
+    try {
+      const cleanId = id.replace(/^db-/, "");
+      await fetch(`${getApiUrl()}/api/citas/${cleanId}/estado`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ estado: "confirmada" }),
+      });
+    } catch (err) {
+      console.warn("No se pudo actualizar estado en backend:", err);
+    }
+
+    // 2. Actualizar estado local
     const updated = confirmBooking(id);
     setBookings(updated);
     showNotification(`¡Cita confirmada para ${clientName || "el cliente"}! La hora ${time} del día ${date} ha quedado bloqueada en la web.`);
   };
 
-  const handleReleaseOrCancelReservation = (id: string, clientName: string) => {
+  const handleReleaseOrCancelReservation = async (id: string, clientName: string) => {
     if (window.confirm(`¿Deseas deshabilitar/cancelar esta cita de "${clientName}"? El horario quedará liberado en la web para que otros clientes puedan reservar.`)) {
+      // 1. Sincronizar con backend PostgreSQL
+      try {
+        const cleanId = id.replace(/^db-/, "");
+        await fetch(`${getApiUrl()}/api/citas/${cleanId}/estado`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ estado: "cancelada" }),
+        });
+      } catch (err) {
+        console.warn("No se pudo actualizar estado en backend:", err);
+      }
+
+      // 2. Actualizar estado local
       const updated = cancelOrReleaseBooking(id);
       setBookings(updated);
       showNotification(`Cita deshabilitada. El horario ha quedado libre en la web.`, "info");
     }
   };
 
-  const handleDeleteBooking = (id: string, code: string) => {
+  const handleDeleteBooking = async (id: string, code: string) => {
     if (window.confirm(`¿Eliminar definitivamente la reserva ${code}?`)) {
+      // 1. Eliminar permanentemente en el backend PostgreSQL
+      try {
+        const cleanId = id.replace(/^db-/, "");
+        await fetch(`${getApiUrl()}/api/citas/${cleanId}`, {
+          method: "DELETE",
+        });
+      } catch (err) {
+        console.warn("No se pudo eliminar en backend directamente:", err);
+      }
+
+      // 2. Eliminar en el almacén local para sincronía inmediata
       const updated = deleteStoredBooking(id);
       setBookings(updated);
-      showNotification(`Reserva ${code} eliminada.`, "info");
+      showNotification(`Reserva ${code} eliminada definitivamente.`, "info");
     }
   };
 
@@ -442,10 +499,28 @@ export const AdminLandingPage: React.FC<AdminLandingPageProps> = ({
     setBNotes(b.notes || "");
   };
 
-  const handleSaveEditBooking = (e: React.FormEvent) => {
+  const handleSaveEditBooking = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingBooking) return;
 
+    // 1. Guardar cambios en el backend PostgreSQL
+    try {
+      const cleanId = editingBooking.id.replace(/^db-/, "");
+      await fetch(`${getApiUrl()}/api/citas/${cleanId}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          fecha_cita: bDate,
+          hora_cita: bTimeSlot,
+          estado: bStatus,
+          notas: bNotes.trim(),
+        }),
+      });
+    } catch (err) {
+      console.warn("No se pudo guardar edición en backend:", err);
+    }
+
+    // 2. Guardar en almacenamiento local
     const updated = updateStoredBooking(editingBooking.id, {
       date: bDate,
       timeSlot: bTimeSlot,
@@ -1506,6 +1581,17 @@ export const AdminLandingPage: React.FC<AdminLandingPageProps> = ({
                   <span className="font-medium">Confirmadas / Bloqueadas:</span>
                   <span className="font-bold">{bookings.filter((b) => b.status === "confirmada").length}</span>
                 </div>
+                <button
+                  onClick={() => syncBackendCitas()}
+                  disabled={isSyncingCitas}
+                  className="px-3.5 py-2 rounded-2xl bg-primary/10 hover:bg-primary/20 text-primary border border-primary/20 flex items-center gap-1.5 text-xs font-bold transition-all cursor-pointer active:scale-95"
+                  title="Sincronizar citas con la base de datos en tiempo real"
+                >
+                  <span className={`material-symbols-outlined text-[16px] ${isSyncingCitas ? "animate-spin" : ""}`}>
+                    sync
+                  </span>
+                  <span>{isSyncingCitas ? "Sincronizando..." : "Actualizar"}</span>
+                </button>
               </div>
             </div>
 

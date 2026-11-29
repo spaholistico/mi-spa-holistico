@@ -675,64 +675,68 @@ app.delete('/api/servicios/:id', async (req, res) => {
 // 4. RUTAS DE CITAS Y RESERVAS
 // ==============================================================================
 
+function formatTimeSlot12h(timeStr) {
+  if (!timeStr) return "09:00 AM";
+  const str = String(timeStr).trim();
+  if (str.toUpperCase().includes("AM") || str.toUpperCase().includes("PM")) return str;
+  const parts = str.split(":");
+  let h = parseInt(parts[0], 10);
+  if (isNaN(h)) return str;
+  const m = parts[1] || "00";
+  const ampm = h >= 12 ? "PM" : "AM";
+  h = h % 12;
+  if (h === 0) h = 12;
+  return `${h.toString().padStart(2, "0")}:${m} ${ampm}`;
+}
+
 // Listar todas las citas (para el panel del administrador/terapeuta)
 app.get('/api/citas', async (req, res) => {
   try {
-    let result;
-    try {
-      result = await pool.query(`
-        SELECT 
-          c.id,
-          c.usuario_id,
-          c.servicio_id,
-          c.fecha_cita,
-          c.hora_cita,
-          c.metodo_pago,
-          c.referencia_pago,
-          c.comprobante_url,
-          c.fecha_reserva,
-          c.estado,
-          c.notas,
-          c.codigo_reserva,
-          u.nombre AS cliente_nombre,
-          u.email AS cliente_email,
-          u.telefono AS cliente_telefono,
-          s.nombre AS servicio_nombre,
-          s.precio AS servicio_precio,
-          s.abono AS servicio_abono
-        FROM citas c
-        LEFT JOIN usuarios u ON c.usuario_id = u.id
-        LEFT JOIN servicios s ON c.servicio_id = s.id
-        ORDER BY c.fecha_reserva DESC
-      `);
-    } catch (colErr) {
-      result = await pool.query(`
-        SELECT 
-          c.id,
-          c.usuario_id,
-          c.servicio_id,
-          c.fecha_cita,
-          c.hora_cita,
-          c.metodo_pago,
-          c.referencia_pago,
-          c.comprobante_url,
-          c.fecha_reserva,
-          c.estado,
-          c.notas,
-          u.nombre AS cliente_nombre,
-          u.email AS cliente_email,
-          u.telefono AS cliente_telefono,
-          s.nombre AS servicio_nombre,
-          s.precio AS servicio_precio,
-          s.abono AS servicio_abono
-        FROM citas c
-        LEFT JOIN usuarios u ON c.usuario_id = u.id
-        LEFT JOIN servicios s ON c.servicio_id = s.id
-        ORDER BY c.fecha_reserva DESC
-      `);
-    }
+    const result = await pool.query(`
+      SELECT 
+        c.*,
+        u.nombre AS cliente_nombre,
+        u.email AS cliente_email,
+        u.telefono AS cliente_telefono,
+        s.nombre AS servicio_nombre,
+        s.precio AS servicio_precio,
+        s.abono AS servicio_abono
+      FROM citas c
+      LEFT JOIN usuarios u ON c.usuario_id = u.id
+      LEFT JOIN servicios s ON c.servicio_id = s.id
+      ORDER BY c.id DESC
+    `);
 
-    res.json({ status: 'success', data: result.rows });
+    // Formatear filas para que el frontend reciba datos uniformes y robustos
+    const formatted = result.rows.map(row => {
+      let clientName = row.cliente_nombre;
+      let clientPhone = row.cliente_telefono;
+      let clientEmail = row.cliente_email;
+
+      // Si el cliente no está en la tabla usuarios o es genérico, intentar extraer de notas
+      if ((!clientName || clientName === 'Cliente Prueba') && row.notas) {
+        const nameMatch = row.notas.match(/\[Cliente:\s*([^|\]]+)/i);
+        if (nameMatch && nameMatch[1]) {
+          clientName = nameMatch[1].trim();
+        }
+        const phoneMatch = row.notas.match(/Tel:\s*([^\]]+)/i);
+        if (phoneMatch && phoneMatch[1]) {
+          clientPhone = phoneMatch[1].trim();
+        }
+      }
+
+      return {
+        ...row,
+        fecha_reserva: row.fecha_reserva || row.fecha_creacion || new Date().toISOString(),
+        cliente_nombre: clientName || 'Cliente',
+        cliente_telefono: clientPhone || 'No especificado',
+        cliente_email: clientEmail || '',
+        hora_cita: formatTimeSlot12h(row.hora_cita),
+        fecha_cita: row.fecha_cita
+      };
+    });
+
+    res.json({ status: 'success', data: formatted });
   } catch (error) {
     console.error('Error al obtener citas:', error);
     res.status(500).json({ error: 'Error al consultar las citas.' });
@@ -744,6 +748,10 @@ app.post('/api/citas', async (req, res) => {
   const {
     usuario_id,
     servicio_id,
+    servicio_nombre,
+    cliente_nombre,
+    cliente_telefono,
+    cliente_email,
     fecha_cita,
     hora_cita,
     metodo_pago,
@@ -754,24 +762,61 @@ app.post('/api/citas', async (req, res) => {
   } = req.body;
 
   try {
-    let nuevaCita;
-    try {
-      nuevaCita = await pool.query(
-        `INSERT INTO citas 
-         (usuario_id, servicio_id, fecha_cita, hora_cita, metodo_pago, referencia_pago, comprobante_url, estado, notas, codigo_reserva) 
-         VALUES ($1, $2, $3, $4, $5, $6, $7, 'pendiente', $8, $9) 
-         RETURNING *`,
-        [usuario_id, servicio_id, fecha_cita, hora_cita, metodo_pago, referencia_pago, comprobante_url, notas, codigo_reserva]
-      );
-    } catch (colErr) {
-      nuevaCita = await pool.query(
-        `INSERT INTO citas 
-         (usuario_id, servicio_id, fecha_cita, hora_cita, metodo_pago, referencia_pago, comprobante_url, estado, notas) 
-         VALUES ($1, $2, $3, $4, $5, $6, $7, 'pendiente', $8) 
-         RETURNING *`,
-        [usuario_id, servicio_id, fecha_cita, hora_cita, metodo_pago, referencia_pago, comprobante_url, notas]
-      );
+    // 1. Resolver usuario_id real
+    let resolvedUserId = null;
+    if (usuario_id && !isNaN(parseInt(usuario_id, 10)) && parseInt(usuario_id, 10) > 0) {
+      const uCheck = await pool.query('SELECT id FROM usuarios WHERE id = $1', [parseInt(usuario_id, 10)]);
+      if (uCheck.rows.length > 0) {
+        resolvedUserId = uCheck.rows[0].id;
+      }
     }
+
+    if (!resolvedUserId && cliente_email) {
+      const uEmailCheck = await pool.query('SELECT id FROM usuarios WHERE LOWER(email) = LOWER($1)', [cliente_email.trim()]);
+      if (uEmailCheck.rows.length > 0) {
+        resolvedUserId = uEmailCheck.rows[0].id;
+      }
+    }
+
+    // 2. Resolver servicio_id real
+    let resolvedServicioId = null;
+    if (servicio_id && !isNaN(parseInt(servicio_id, 10)) && parseInt(servicio_id, 10) > 0) {
+      const sCheck = await pool.query('SELECT id FROM servicios WHERE id = $1', [parseInt(servicio_id, 10)]);
+      if (sCheck.rows.length > 0) {
+        resolvedServicioId = sCheck.rows[0].id;
+      }
+    }
+
+    if (!resolvedServicioId && servicio_nombre) {
+      const sNameCheck = await pool.query(
+        'SELECT id FROM servicios WHERE LOWER(nombre) = LOWER($1) OR LOWER(nombre) LIKE $2 LIMIT 1',
+        [servicio_nombre.trim(), `%${servicio_nombre.trim().toLowerCase()}%`]
+      );
+      if (sNameCheck.rows.length > 0) {
+        resolvedServicioId = sNameCheck.rows[0].id;
+      }
+    }
+
+    if (!resolvedServicioId) {
+      const defaultServ = await pool.query('SELECT id FROM servicios ORDER BY id ASC LIMIT 1');
+      if (defaultServ.rows.length > 0) {
+        resolvedServicioId = defaultServ.rows[0].id;
+      }
+    }
+
+    // 3. Etiquetar notas con nombre y teléfono del cliente para máxima persistencia
+    let finalNotas = notas || '';
+    if (cliente_nombre && !finalNotas.includes('[Cliente:')) {
+      finalNotas = `[Cliente: ${cliente_nombre} | Tel: ${cliente_telefono || 'N/A'}] ${finalNotas}`.trim();
+    }
+
+    const nuevaCita = await pool.query(
+      `INSERT INTO citas 
+       (usuario_id, servicio_id, fecha_cita, hora_cita, metodo_pago, referencia_pago, comprobante_url, estado, notas, codigo_reserva) 
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'pendiente', $8, $9) 
+       RETURNING *`,
+      [resolvedUserId, resolvedServicioId, fecha_cita, hora_cita, metodo_pago, referencia_pago, comprobante_url, finalNotas, codigo_reserva]
+    );
 
     res.status(201).json({ status: 'success', data: nuevaCita.rows[0] });
   } catch (err) {
@@ -780,15 +825,64 @@ app.post('/api/citas', async (req, res) => {
   }
 });
 
+// Modificar datos generales de una cita (reagendar, notas, etc.)
+app.put('/api/citas/:id', async (req, res) => {
+  const rawId = req.params.id;
+  const numId = parseInt(rawId.toString().replace(/^db-/, ''), 10);
+  const {
+    fecha_cita,
+    hora_cita,
+    estado,
+    notas,
+    metodo_pago,
+    referencia_pago,
+    servicio_id
+  } = req.body;
+
+  try {
+    if (isNaN(numId)) {
+      return res.status(400).json({ error: 'ID de cita inválido.' });
+    }
+
+    const result = await pool.query(
+      `UPDATE citas SET
+        fecha_cita = COALESCE($1, fecha_cita),
+        hora_cita = COALESCE($2, hora_cita),
+        estado = COALESCE($3, estado),
+        notas = COALESCE($4, notas),
+        metodo_pago = COALESCE($5, metodo_pago),
+        referencia_pago = COALESCE($6, referencia_pago),
+        servicio_id = COALESCE($7, servicio_id)
+       WHERE id = $8
+       RETURNING *`,
+      [fecha_cita, hora_cita, estado, notas, metodo_pago, referencia_pago, servicio_id, numId]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: 'Cita no encontrada.' });
+    }
+
+    res.json({ status: 'success', message: 'Cita actualizada.', data: result.rows[0] });
+  } catch (error) {
+    console.error('Error al actualizar cita:', error);
+    res.status(500).json({ error: 'Error al actualizar la cita.' });
+  }
+});
+
 // Cambiar estado de la cita (confirmada, completada, cancelada)
 app.put('/api/citas/:id/estado', async (req, res) => {
-  const { id } = req.params;
+  const rawId = req.params.id;
+  const numId = parseInt(rawId.toString().replace(/^db-/, ''), 10);
   const { estado, notas } = req.body;
 
   try {
+    if (isNaN(numId)) {
+      return res.status(400).json({ error: 'ID de cita inválido.' });
+    }
+
     const result = await pool.query(
       'UPDATE citas SET estado = COALESCE($1, estado), notas = COALESCE($2, notas) WHERE id = $3 RETURNING *',
-      [estado, notas, id]
+      [estado, notas, numId]
     );
 
     if (result.rows.length === 0) {
@@ -799,6 +893,32 @@ app.put('/api/citas/:id/estado', async (req, res) => {
   } catch (error) {
     console.error('Error al actualizar estado de la cita:', error);
     res.status(500).json({ error: 'Error al actualizar la cita.' });
+  }
+});
+
+// Eliminar definitivamente una cita de la base de datos
+app.delete('/api/citas/:id', async (req, res) => {
+  const rawId = req.params.id;
+  const numId = parseInt(rawId.toString().replace(/^db-/, ''), 10);
+
+  try {
+    let result;
+    if (!isNaN(numId)) {
+      result = await pool.query('DELETE FROM citas WHERE id = $1 RETURNING *', [numId]);
+    }
+
+    if (!result || result.rows.length === 0) {
+      result = await pool.query('DELETE FROM citas WHERE codigo_reserva = $1 RETURNING *', [rawId]);
+    }
+
+    if (!result || result.rows.length === 0) {
+      return res.status(404).json({ error: 'Cita no encontrada para eliminar.' });
+    }
+
+    res.json({ status: 'success', message: 'Cita eliminada correctamente de la base de datos.', data: result.rows[0] });
+  } catch (error) {
+    console.error('Error al eliminar cita:', error);
+    res.status(500).json({ error: 'Error al eliminar la cita.' });
   }
 });
 

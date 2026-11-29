@@ -66,9 +66,9 @@ export const getStoredBookings = (): Booking[] => {
   if (typeof window === "undefined") return INITIAL_BOOKINGS;
   try {
     const saved = localStorage.getItem(STORAGE_KEY);
-    if (saved) {
+    if (saved !== null) {
       const parsed = JSON.parse(saved);
-      if (Array.isArray(parsed) && parsed.length > 0) {
+      if (Array.isArray(parsed)) {
         return parsed.map((b: any, idx: number) => {
           let code = b.bookingCode;
           if (code && typeof code === "string") {

@@ -89,9 +89,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
 
         // Si el registro fue exitoso, iniciar la sesión en la app
         const user: UserSession = {
+          id: data.usuario.id,
           name: data.usuario.nombre,
           email: data.usuario.email,
-          role: "cliente",
+          role: data.usuario.rol || "cliente",
           phone: data.usuario.telefono,
         };
 
@@ -119,15 +120,21 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
           throw new Error(data.error || "Credenciales incorrectas.");
         }
 
+        const normalizedEmail = email.trim().toLowerCase();
+        const isAdminUser =
+          data.usuario.rol === "admin" ||
+          normalizedEmail === "spaholistico31@gmail.com";
+
         const isTherapist =
+          data.usuario.rol === "terapeuta" ||
           email.toLowerCase().includes("miriam") ||
-          email.toLowerCase().includes("terapeuta") ||
-          email.toLowerCase().includes("admin");
+          email.toLowerCase().includes("terapeuta");
 
         const user: UserSession = {
+          id: data.usuario.id,
           name: data.usuario.nombre,
           email: data.usuario.email,
-          role: isTherapist ? "terapeuta" : "cliente",
+          role: isAdminUser ? "admin" : isTherapist ? "terapeuta" : (data.usuario.rol || "cliente"),
           phone: data.usuario.telefono,
         };
 
@@ -718,7 +725,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
 
       {/* Footer copyright */}
       <footer className="mt-6 text-center text-xs text-outline">
-        © 2025 Mi Spa Holístico Salud &amp; Bienestar. RIF: J505788035
+        © Mi Spa Holístico Salud &amp; Bienestar. RIF: J505788035
       </footer>
     </div>
   );

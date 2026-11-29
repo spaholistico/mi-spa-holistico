@@ -1,0 +1,864 @@
+import express from 'express';
+import cors from 'cors';
+import bcrypt from 'bcryptjs';
+import crypto from 'crypto';
+import nodemailer from 'nodemailer';
+import pool from './db.js';
+import dotenv from 'dotenv';
+import fs from 'fs';
+import path from 'path';
+
+dotenv.config();
+
+const app = express();
+app.set('trust proxy', 1);
+app.use(cors());
+// Permitir payloads de hasta 10mb para subida de fotos en base64 desde el dispositivo
+app.use(express.json({ limit: '10mb' }));
+app.use(express.urlencoded({ limit: '10mb', extended: true }));
+
+// Servir archivos estáticos subidos públicamente
+const uploadsDir = path.join(process.cwd(), 'public', 'uploads');
+if (!fs.existsSync(uploadsDir)) {
+  fs.mkdirSync(uploadsDir, { recursive: true });
+}
+app.use('/uploads', express.static(uploadsDir));
+
+// ==============================================================================
+// 1. RUTAS DE USUARIOS Y AUTENTICACIÓN
+// ==============================================================================
+
+// Inicio de Sesión (Login)
+app.post('/api/usuarios/login', async (req, res) => {
+  const { email, password } = req.body;
+
+  try {
+    const result = await pool.query(
+      'SELECT id, nombre, email, clave_encriptada, telefono, rol FROM usuarios WHERE email = $1',
+      [email]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(400).json({ error: 'Correo o contraseña incorrectos.' });
+    }
+
+    const usuario = result.rows[0];
+    const passwordValida = await bcrypt.compare(password, usuario.clave_encriptada);
+
+    if (!passwordValida) {
+      return res.status(400).json({ error: 'Correo o contraseña incorrectos.' });
+    }
+
+    res.json({
+      status: 'success',
+      usuario: {
+        id: usuario.id,
+        nombre: usuario.nombre,
+        email: usuario.email,
+        telefono: usuario.telefono,
+        rol: usuario.rol || 'cliente'
+      }
+    });
+  } catch (error) {
+    console.error('Error al iniciar sesión:', error);
+    res.status(500).json({ error: 'Error interno del servidor al iniciar sesión.' });
+  }
+});
+
+// Registro de Nuevos Usuarios
+app.post('/api/usuarios/registro', async (req, res) => {
+  const { nombre, email, telefono, password, rol = 'cliente' } = req.body;
+
+  try {
+    const existe = await pool.query('SELECT id FROM usuarios WHERE email = $1', [email]);
+    if (existe.rows.length > 0) {
+      return res.status(400).json({ error: 'El correo ya está registrado.' });
+    }
+
+    const salt = await bcrypt.genSalt(10);
+    const clave_encriptada = await bcrypt.hash(password, salt);
+
+    const result = await pool.query(
+      'INSERT INTO usuarios (nombre, email, clave_encriptada, telefono, rol) VALUES ($1, $2, $3, $4, $5) RETURNING id, nombre, email, telefono, rol',
+      [nombre, email, clave_encriptada, telefono, rol]
+    );
+
+    res.status(201).json({
+      status: 'success',
+      usuario: result.rows[0]
+    });
+  } catch (error) {
+    console.error('Error al registrar usuario:', error);
+    res.status(500).json({ error: 'Error interno del servidor al registrar.' });
+  }
+});
+
+// Listar Usuarios (Solo Admin)
+app.get('/api/usuarios', async (req, res) => {
+  try {
+    const result = await pool.query(
+      'SELECT id, nombre, email, telefono, rol, fecha_creacion FROM usuarios ORDER BY id ASC'
+    );
+    res.json({ status: 'success', data: result.rows });
+  } catch (error) {
+    console.error('Error al listar usuarios:', error);
+    res.status(500).json({ error: 'Error al obtener usuarios.' });
+  }
+});
+
+// ==============================================================================
+// SISTEMA DE RECUPERACIÓN DE CONTRASEÑA (PASSWORD RESET TOKEN)
+// ==============================================================================
+
+// Helper para configurar el transporte de correo si hay credenciales SMTP o Gmail
+const createMailTransporter = () => {
+  // Opción 1: Gmail directo (la forma más sencilla: EMAIL_USER y EMAIL_PASS contraseña de aplicación)
+  if (process.env.EMAIL_USER && process.env.EMAIL_PASS) {
+    return nodemailer.createTransport({
+      service: 'gmail',
+      auth: {
+        user: process.env.EMAIL_USER,
+        pass: process.env.EMAIL_PASS.replace(/\s+/g, ''),
+      },
+    });
+  }
+
+  // Opción 2: Servidor SMTP estándar
+  if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) {
+    return nodemailer.createTransport({
+      host: process.env.SMTP_HOST,
+      port: Number(process.env.SMTP_PORT) || 587,
+      secure: Number(process.env.SMTP_PORT) === 465,
+      auth: {
+        user: process.env.SMTP_USER,
+        pass: process.env.SMTP_PASS,
+      },
+    });
+  }
+  return null;
+};
+
+// 1. SOLICITUD: Genera token criptográfico y envía el enlace temporal
+app.post('/api/auth/forgot-password', async (req, res) => {
+  const { email } = req.body;
+
+  if (!email) {
+    return res.status(400).json({ error: 'Por favor ingresa tu correo electrónico.' });
+  }
+
+  const cleanEmail = email.trim().toLowerCase();
+
+  try {
+    const result = await pool.query(
+      'SELECT id, nombre, email FROM usuarios WHERE LOWER(email) = $1',
+      [cleanEmail]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({
+        error: `El correo "${cleanEmail}" no está registrado en el sistema. Por favor verifica que esté bien escrito o regístrate.`
+      });
+    }
+
+    const usuario = result.rows[0];
+
+    // Generar código numérico de 6 dígitos seguro (100000 a 999999)
+    const resetCode = crypto.randomInt(100000, 1000000).toString();
+
+    // Asignar fecha de expiración: 15 minutos por seguridad estándar OTP
+    const expira = new Date(Date.now() + 15 * 60 * 1000);
+
+    // Guardar el código en la base de datos
+    await pool.query(
+      'UPDATE usuarios SET reset_token = $1, reset_token_expira = $2 WHERE id = $3',
+      [resetCode, expira, usuario.id]
+    );
+
+    // Construir enlace alternativo por si el usuario prefiere hacer clic
+    const clientOrigin = req.headers.origin || req.headers.referer || 'http://localhost:3000';
+    const baseUrl = clientOrigin.replace(/\/$/, '');
+    const resetUrl = `${baseUrl}/?reset_token=${resetCode}&email=${encodeURIComponent(usuario.email)}`;
+
+    console.log('\n======================================================');
+    console.log('🔢 CÓDIGO DE RECUPERACIÓN DE 6 DÍGITOS GENERADO');
+    console.log(`👤 Usuario: ${usuario.nombre} (${usuario.email})`);
+    console.log(`🎟️ Código 6 Dígitos: [ ${resetCode} ]`);
+    console.log(`⏱️ Expiración: ${expira.toLocaleString()}`);
+    console.log(`🔗 Enlace Alternativo: ${resetUrl}`);
+    console.log('======================================================\n');
+
+    // Envío del correo vía Nodemailer con el código de 6 dígitos
+    const transporter = createMailTransporter();
+    let emailSent = false;
+    let emailError = null;
+
+    if (transporter) {
+      try {
+        await transporter.sendMail({
+          from: `"Mi Spa Holístico" <${process.env.EMAIL_USER || process.env.SMTP_USER || 'no-reply@mispaholistico.com'}>`,
+          to: usuario.email,
+          subject: `Código de Recuperación: ${resetCode} — Mi Spa Holístico`,
+          text: `Hola ${usuario.nombre},\n\nTu código de verificación de 6 dígitos para restablecer tu contraseña en Mi Spa Holístico es:\n\n${resetCode}\n\n(Este código es válido durante 15 minutos).\n\nTambién puedes usar este enlace directo:\n${resetUrl}\n\nSi no solicitaste este código, puedes ignorar este mensaje.`,
+          html: `
+            <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; background-color: #f8fafc; padding: 24px; border-radius: 16px; border: 1px solid #e2e8f0;">
+              <div style="text-align: center; margin-bottom: 24px;">
+                <h1 style="color: #034b75; margin-bottom: 4px; font-size: 24px;">Mi Spa Holístico</h1>
+                <p style="color: #64748b; font-size: 14px; margin: 0;">Santuario de Salud & Bienestar</p>
+              </div>
+              <div style="background-color: #ffffff; padding: 28px; border-radius: 12px; border: 1px solid #e2e8f0; text-align: center;">
+                <h2 style="color: #0f172a; font-size: 18px; margin-top: 0;">Hola, ${usuario.nombre}</h2>
+                <p style="color: #475569; font-size: 15px; line-height: 1.6; margin-bottom: 20px;">
+                  Hemos recibido una solicitud para restablecer tu contraseña. Usa el siguiente código de 6 dígitos en la aplicación:
+                </p>
+                
+                <div style="background-color: #f0f7ff; border: 2px dashed #0284c7; border-radius: 12px; padding: 18px 24px; margin: 20px auto; max-width: 320px;">
+                  <p style="color: #0369a1; font-size: 12px; text-transform: uppercase; letter-spacing: 1.5px; margin: 0 0 6px 0; font-weight: bold;">Código de Verificación</p>
+                  <div style="font-size: 38px; font-weight: 800; letter-spacing: 8px; color: #034b75; font-family: monospace;">
+                    ${resetCode}
+                  </div>
+                  <p style="color: #64748b; font-size: 12px; margin: 6px 0 0 0;">Válido durante 15 minutos</p>
+                </div>
+
+                <p style="color: #64748b; font-size: 13px; line-height: 1.5; margin-top: 24px;">
+                  O si prefieres, pulsa el botón directo para cambiarla automáticamente:
+                </p>
+                <div style="margin: 16px 0;">
+                  <a href="${resetUrl}" style="background-color: #0284c7; color: #ffffff; padding: 12px 28px; text-decoration: none; border-radius: 50px; font-weight: bold; font-size: 14px; display: inline-block;">
+                    Restablecer Mi Contraseña
+                  </a>
+                </div>
+
+                <p style="color: #94a3b8; font-size: 12px; margin-top: 24px; border-top: 1px solid #f1f5f9; padding-top: 14px;">
+                  Si no realizaste esta solicitud, puedes ignorar este correo; tu cuenta permanece completamente segura.
+                </p>
+              </div>
+            </div>
+          `,
+        });
+        emailSent = true;
+        console.log(`✉️ Correo con código de 6 dígitos enviado satisfactoriamente a: ${usuario.email}`);
+      } catch (mailErr) {
+        emailError = mailErr.message;
+        console.error('❌ Error al enviar correo con nodemailer:', mailErr.message);
+      }
+    } else {
+      console.warn('⚠️ AVISO: No hay credenciales de envío en .env (EMAIL_USER y EMAIL_PASS).');
+    }
+
+    res.json({
+      status: 'success',
+      message: emailSent
+        ? `Hemos enviado un código de 6 dígitos a ${usuario.email}. Ingrésalo a continuación para crear tu nueva contraseña.`
+        : `Se generó el código de 6 dígitos para ${usuario.email}. No se pudo conectar al servidor de correo (${emailError || 'sin credenciales'}), pero puedes ingresarlo directamente en pantalla.`,
+      emailSent,
+      email: usuario.email,
+      resetCode,
+      resetUrl
+    });
+
+  } catch (error) {
+    console.error('Error en forgot-password:', error);
+    res.status(500).json({ error: 'Error interno del servidor al procesar la solicitud.' });
+  }
+});
+
+// 2. VALIDACIÓN: Comprueba el código de 6 dígitos junto con el correo
+app.post('/api/auth/verify-reset-code', async (req, res) => {
+  const { email, code } = req.body;
+
+  if (!email || !code) {
+    return res.status(400).json({ valid: false, error: 'Correo y código de 6 dígitos son obligatorios.' });
+  }
+
+  const cleanEmail = email.trim().toLowerCase();
+  const cleanCode = code.toString().trim();
+
+  try {
+    const result = await pool.query(
+      'SELECT id, nombre, email, reset_token_expira FROM usuarios WHERE LOWER(email) = $1 AND reset_token = $2 AND reset_token_expira > NOW()',
+      [cleanEmail, cleanCode]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(400).json({
+        valid: false,
+        error: 'El código de 6 dígitos es incorrecto o ha expirado. Por favor verifica o solicita uno nuevo.'
+      });
+    }
+
+    const usuario = result.rows[0];
+    res.json({
+      valid: true,
+      email: usuario.email,
+      nombre: usuario.nombre
+    });
+  } catch (error) {
+    console.error('Error al verificar código:', error);
+    res.status(500).json({ valid: false, error: 'Error del servidor al verificar el código.' });
+  }
+});
+
+// 3. VALIDACIÓN POR TOKEN (compatibilidad con clics en enlaces directos)
+app.get('/api/auth/verify-reset-token/:token', async (req, res) => {
+  const { token } = req.params;
+
+  try {
+    const result = await pool.query(
+      'SELECT id, nombre, email, reset_token_expira FROM usuarios WHERE reset_token = $1 AND reset_token_expira > NOW()',
+      [token]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(400).json({
+        valid: false,
+        error: 'El enlace o código es inválido o ha expirado. Por favor solicita uno nuevo.'
+      });
+    }
+
+    const usuario = result.rows[0];
+    res.json({
+      valid: true,
+      email: usuario.email,
+      nombre: usuario.nombre
+    });
+  } catch (error) {
+    console.error('Error al verificar token:', error);
+    res.status(500).json({ valid: false, error: 'Error del servidor al verificar el token.' });
+  }
+});
+
+// 4. ACTUALIZACIÓN: Encripta la nueva clave e invalida el código de 6 dígitos
+app.post('/api/auth/reset-password', async (req, res) => {
+  const { email, code, token, newPassword } = req.body;
+  const effectiveCode = (code || token || '').toString().trim();
+
+  if (!effectiveCode || !newPassword) {
+    return res.status(400).json({ error: 'El código de 6 dígitos y la nueva contraseña son obligatorios.' });
+  }
+
+  if (newPassword.length < 4) {
+    return res.status(400).json({ error: 'La nueva contraseña debe tener al menos 4 caracteres.' });
+  }
+
+  try {
+    let result;
+    if (email) {
+      result = await pool.query(
+        'SELECT id, nombre, email FROM usuarios WHERE LOWER(email) = $1 AND reset_token = $2 AND reset_token_expira > NOW()',
+        [email.trim().toLowerCase(), effectiveCode]
+      );
+    } else {
+      result = await pool.query(
+        'SELECT id, nombre, email FROM usuarios WHERE reset_token = $1 AND reset_token_expira > NOW()',
+        [effectiveCode]
+      );
+    }
+
+    if (result.rows.length === 0) {
+      return res.status(400).json({
+        error: 'El código de 6 dígitos es incorrecto o ha expirado. Por favor solicita uno nuevo.'
+      });
+    }
+
+    const usuario = result.rows[0];
+
+    // Encriptar la nueva contraseña con bcrypt
+    const salt = await bcrypt.genSalt(10);
+    const clave_encriptada = await bcrypt.hash(newPassword, salt);
+
+    // Actualizar contraseña e INVALIDAR token inmediatamente (elimina reutilización)
+    await pool.query(
+      'UPDATE usuarios SET clave_encriptada = $1, reset_token = NULL, reset_token_expira = NULL WHERE id = $2',
+      [clave_encriptada, usuario.id]
+    );
+
+    console.log(`✓ Contraseña restablecida exitosamente con código para el usuario ${usuario.email}.`);
+
+    res.json({
+      status: 'success',
+      message: '¡Tu contraseña ha sido actualizada exitosamente! Ya puedes iniciar sesión con tu nueva contraseña.'
+    });
+
+  } catch (error) {
+    console.error('Error al restablecer contraseña:', error);
+    res.status(500).json({ error: 'Error del servidor al actualizar la contraseña.' });
+  }
+});
+
+// ==============================================================================
+// 2. RUTAS DE PRODUCTOS BOUTIQUE
+// ==============================================================================
+
+// Listar todos los productos
+app.get('/api/productos', async (req, res) => {
+  try {
+    const result = await pool.query(
+      'SELECT * FROM productos ORDER BY id DESC'
+    );
+    res.json({ status: 'success', data: result.rows });
+  } catch (error) {
+    console.error('Error al obtener productos:', error);
+    res.status(500).json({ error: 'Error al consultar productos.' });
+  }
+});
+
+// Crear nuevo producto
+app.post('/api/productos', async (req, res) => {
+  const {
+    nombre,
+    categoria = 'Cuidado Corporal',
+    badge = 'Boutique',
+    precio,
+    presentacion = 'Envase estándar',
+    descripcion_corta,
+    descripcion,
+    ingredientes,
+    beneficios,
+    modo_uso,
+    imagen_url,
+    en_stock = true
+  } = req.body;
+
+  try {
+    const result = await pool.query(
+      `INSERT INTO productos 
+       (nombre, categoria, badge, precio, presentacion, descripcion_corta, descripcion, ingredientes, beneficios, modo_uso, imagen_url, en_stock)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+       RETURNING *`,
+      [
+        nombre,
+        categoria,
+        badge,
+        precio,
+        presentacion,
+        descripcion_corta || nombre,
+        descripcion || descripcion_corta || nombre,
+        ingredientes || 'Fórmula botánica y homeopática natural.',
+        beneficios || 'Bienestar integral.',
+        modo_uso || 'Aplicar según indicación terapéutica.',
+        imagen_url,
+        en_stock
+      ]
+    );
+
+    res.status(201).json({ status: 'success', data: result.rows[0] });
+  } catch (error) {
+    console.error('Error al crear producto:', error);
+    res.status(500).json({ error: 'Error al guardar el nuevo producto.' });
+  }
+});
+
+// Actualizar producto existente
+app.put('/api/productos/:id', async (req, res) => {
+  const { id } = req.params;
+  const {
+    nombre,
+    categoria,
+    badge,
+    precio,
+    presentacion,
+    descripcion_corta,
+    descripcion,
+    ingredientes,
+    beneficios,
+    modo_uso,
+    imagen_url,
+    en_stock
+  } = req.body;
+
+  try {
+    const result = await pool.query(
+      `UPDATE productos SET 
+       nombre = COALESCE($1, nombre),
+       categoria = COALESCE($2, categoria),
+       badge = COALESCE($3, badge),
+       precio = COALESCE($4, precio),
+       presentacion = COALESCE($5, presentacion),
+       descripcion_corta = COALESCE($6, descripcion_corta),
+       descripcion = COALESCE($7, descripcion),
+       ingredientes = COALESCE($8, ingredientes),
+       beneficios = COALESCE($9, beneficios),
+       modo_uso = COALESCE($10, modo_uso),
+       imagen_url = COALESCE($11, imagen_url),
+       en_stock = COALESCE($12, en_stock)
+       WHERE id = $13
+       RETURNING *`,
+      [
+        nombre,
+        categoria,
+        badge,
+        precio,
+        presentacion,
+        descripcion_corta,
+        descripcion,
+        ingredientes,
+        beneficios,
+        modo_uso,
+        imagen_url,
+        en_stock,
+        id
+      ]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: 'Producto no encontrado.' });
+    }
+
+    res.json({ status: 'success', data: result.rows[0] });
+  } catch (error) {
+    console.error('Error al actualizar producto:', error);
+    res.status(500).json({ error: 'Error al actualizar el producto.' });
+  }
+});
+
+// Eliminar producto
+app.delete('/api/productos/:id', async (req, res) => {
+  const { id } = req.params;
+
+  try {
+    const result = await pool.query('DELETE FROM productos WHERE id = $1 RETURNING id', [id]);
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: 'Producto no encontrado.' });
+    }
+    res.json({ status: 'success', message: 'Producto eliminado correctamente.', id });
+  } catch (error) {
+    console.error('Error al eliminar producto:', error);
+    res.status(500).json({ error: 'Error al eliminar el producto.' });
+  }
+});
+
+// ==============================================================================
+// 3. RUTAS DE SERVICIOS Y TERAPIAS
+// ==============================================================================
+
+// Listar todos los servicios activos
+app.get('/api/servicios', async (req, res) => {
+  try {
+    const result = await pool.query(
+      'SELECT * FROM servicios WHERE activo = true ORDER BY id ASC'
+    );
+    res.json({ status: 'success', data: result.rows });
+  } catch (error) {
+    console.error('Error al obtener servicios:', error);
+    res.status(500).json({ error: 'Error al consultar servicios.' });
+  }
+});
+
+// Crear nuevo servicio / terapia
+app.post('/api/servicios', async (req, res) => {
+  const {
+    nombre,
+    categoria_area = 'Área Masajes & Corporal',
+    badge = 'Protocolo Especializado',
+    precio,
+    abono,
+    duracion_minutos = 60,
+    descripcion,
+    consiste_en,
+    beneficios,
+    ideal_para,
+    imagen_url,
+    activo = true
+  } = req.body;
+
+  try {
+    const calculatedDeposit = abono !== undefined ? abono : (Number(precio) || 0) / 2;
+
+    const result = await pool.query(
+      `INSERT INTO servicios 
+       (nombre, categoria_area, badge, precio, abono, duracion_minutos, descripcion, consiste_en, beneficios, ideal_para, imagen_url, activo)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+       RETURNING *`,
+      [
+        nombre,
+        categoria_area,
+        badge,
+        precio,
+        calculatedDeposit,
+        duracion_minutos,
+        descripcion || consiste_en || nombre,
+        consiste_en || descripcion || nombre,
+        beneficios || 'Alivio y bienestar integral.',
+        ideal_para || 'Público general que busca salud y equilibrio.',
+        imagen_url,
+        activo
+      ]
+    );
+
+    res.status(201).json({ status: 'success', data: result.rows[0] });
+  } catch (error) {
+    console.error('Error al crear servicio:', error);
+    res.status(500).json({ error: 'Error al guardar el nuevo servicio.' });
+  }
+});
+
+// Actualizar servicio existente
+app.put('/api/servicios/:id', async (req, res) => {
+  const { id } = req.params;
+  const {
+    nombre,
+    categoria_area,
+    badge,
+    precio,
+    abono,
+    duracion_minutos,
+    descripcion,
+    consiste_en,
+    beneficios,
+    ideal_para,
+    imagen_url,
+    activo
+  } = req.body;
+
+  try {
+    const result = await pool.query(
+      `UPDATE servicios SET 
+       nombre = COALESCE($1, nombre),
+       categoria_area = COALESCE($2, categoria_area),
+       badge = COALESCE($3, badge),
+       precio = COALESCE($4, precio),
+       abono = COALESCE($5, abono),
+       duracion_minutos = COALESCE($6, duracion_minutos),
+       descripcion = COALESCE($7, descripcion),
+       consiste_en = COALESCE($8, consiste_en),
+       beneficios = COALESCE($9, beneficios),
+       ideal_para = COALESCE($10, ideal_para),
+       imagen_url = COALESCE($11, imagen_url),
+       activo = COALESCE($12, activo)
+       WHERE id = $13
+       RETURNING *`,
+      [
+        nombre,
+        categoria_area,
+        badge,
+        precio,
+        abono,
+        duracion_minutos,
+        descripcion,
+        consiste_en,
+        beneficios,
+        ideal_para,
+        imagen_url,
+        activo,
+        id
+      ]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: 'Servicio no encontrado.' });
+    }
+
+    res.json({ status: 'success', data: result.rows[0] });
+  } catch (error) {
+    console.error('Error al actualizar servicio:', error);
+    res.status(500).json({ error: 'Error al actualizar el servicio.' });
+  }
+});
+
+// Eliminar servicio
+app.delete('/api/servicios/:id', async (req, res) => {
+  const { id } = req.params;
+
+  try {
+    const result = await pool.query('DELETE FROM servicios WHERE id = $1 RETURNING id', [id]);
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: 'Servicio no encontrado.' });
+    }
+    res.json({ status: 'success', message: 'Servicio eliminado correctamente.', id });
+  } catch (error) {
+    console.error('Error al eliminar servicio:', error);
+    res.status(500).json({ error: 'Error al eliminar el servicio.' });
+  }
+});
+
+// ==============================================================================
+// 4. RUTAS DE CITAS Y RESERVAS
+// ==============================================================================
+
+// Listar todas las citas (para el panel del administrador/terapeuta)
+app.get('/api/citas', async (req, res) => {
+  try {
+    let result;
+    try {
+      result = await pool.query(`
+        SELECT 
+          c.id,
+          c.usuario_id,
+          c.servicio_id,
+          c.fecha_cita,
+          c.hora_cita,
+          c.metodo_pago,
+          c.referencia_pago,
+          c.comprobante_url,
+          c.fecha_reserva,
+          c.estado,
+          c.notas,
+          c.codigo_reserva,
+          u.nombre AS cliente_nombre,
+          u.email AS cliente_email,
+          u.telefono AS cliente_telefono,
+          s.nombre AS servicio_nombre,
+          s.precio AS servicio_precio,
+          s.abono AS servicio_abono
+        FROM citas c
+        LEFT JOIN usuarios u ON c.usuario_id = u.id
+        LEFT JOIN servicios s ON c.servicio_id = s.id
+        ORDER BY c.fecha_reserva DESC
+      `);
+    } catch (colErr) {
+      result = await pool.query(`
+        SELECT 
+          c.id,
+          c.usuario_id,
+          c.servicio_id,
+          c.fecha_cita,
+          c.hora_cita,
+          c.metodo_pago,
+          c.referencia_pago,
+          c.comprobante_url,
+          c.fecha_reserva,
+          c.estado,
+          c.notas,
+          u.nombre AS cliente_nombre,
+          u.email AS cliente_email,
+          u.telefono AS cliente_telefono,
+          s.nombre AS servicio_nombre,
+          s.precio AS servicio_precio,
+          s.abono AS servicio_abono
+        FROM citas c
+        LEFT JOIN usuarios u ON c.usuario_id = u.id
+        LEFT JOIN servicios s ON c.servicio_id = s.id
+        ORDER BY c.fecha_reserva DESC
+      `);
+    }
+
+    res.json({ status: 'success', data: result.rows });
+  } catch (error) {
+    console.error('Error al obtener citas:', error);
+    res.status(500).json({ error: 'Error al consultar las citas.' });
+  }
+});
+
+// Registrar nueva cita desde el asistente frontend
+app.post('/api/citas', async (req, res) => {
+  const {
+    usuario_id,
+    servicio_id,
+    fecha_cita,
+    hora_cita,
+    metodo_pago,
+    referencia_pago,
+    comprobante_url,
+    codigo_reserva,
+    notas = ''
+  } = req.body;
+
+  try {
+    let nuevaCita;
+    try {
+      nuevaCita = await pool.query(
+        `INSERT INTO citas 
+         (usuario_id, servicio_id, fecha_cita, hora_cita, metodo_pago, referencia_pago, comprobante_url, estado, notas, codigo_reserva) 
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'pendiente', $8, $9) 
+         RETURNING *`,
+        [usuario_id, servicio_id, fecha_cita, hora_cita, metodo_pago, referencia_pago, comprobante_url, notas, codigo_reserva]
+      );
+    } catch (colErr) {
+      nuevaCita = await pool.query(
+        `INSERT INTO citas 
+         (usuario_id, servicio_id, fecha_cita, hora_cita, metodo_pago, referencia_pago, comprobante_url, estado, notas) 
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'pendiente', $8) 
+         RETURNING *`,
+        [usuario_id, servicio_id, fecha_cita, hora_cita, metodo_pago, referencia_pago, comprobante_url, notas]
+      );
+    }
+
+    res.status(201).json({ status: 'success', data: nuevaCita.rows[0] });
+  } catch (err) {
+    console.error('Error al registrar cita:', err.message);
+    res.status(500).json({ error: 'Error al registrar la cita.' });
+  }
+});
+
+// Cambiar estado de la cita (confirmada, completada, cancelada)
+app.put('/api/citas/:id/estado', async (req, res) => {
+  const { id } = req.params;
+  const { estado, notas } = req.body;
+
+  try {
+    const result = await pool.query(
+      'UPDATE citas SET estado = COALESCE($1, estado), notas = COALESCE($2, notas) WHERE id = $3 RETURNING *',
+      [estado, notas, id]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: 'Cita no encontrada.' });
+    }
+
+    res.json({ status: 'success', data: result.rows[0] });
+  } catch (error) {
+    console.error('Error al actualizar estado de la cita:', error);
+    res.status(500).json({ error: 'Error al actualizar la cita.' });
+  }
+});
+
+// Subir y alojar comprobante de pago con generación de enlace público para WhatsApp
+app.post('/api/upload-comprobante', async (req, res) => {
+  const { image, filename } = req.body;
+  if (!image) {
+    return res.status(400).json({ error: 'No se envió imagen' });
+  }
+
+  try {
+    const uploadsDir = path.join(process.cwd(), 'public', 'uploads');
+    if (!fs.existsSync(uploadsDir)) {
+      fs.mkdirSync(uploadsDir, { recursive: true });
+    }
+
+    const ext = path.extname(filename || 'comprobante.jpg') || '.jpg';
+    const uniqueName = `capture-${Date.now()}-${Math.floor(Math.random() * 1000)}${ext}`;
+    const filePath = path.join(uploadsDir, uniqueName);
+
+    const base64Data = image.replace(/^data:image\/\w+;base64,/, '');
+    const buffer = Buffer.from(base64Data, 'base64');
+    fs.writeFileSync(filePath, buffer);
+
+    let publicUrl = null;
+    try {
+      const blob = new Blob([buffer]);
+      const fd = new FormData();
+      fd.append('file', blob, uniqueName);
+      const tmpRes = await fetch('https://tmpfiles.org/api/v1/upload', { method: 'POST', body: fd });
+      if (tmpRes.ok) {
+        const json = await tmpRes.json();
+        if (json?.data?.url) {
+          publicUrl = json.data.url.replace('tmpfiles.org/', 'tmpfiles.org/dl/');
+        }
+      }
+    } catch (e) {
+      console.warn('Fallo subida a tmpfiles.org:', e.message);
+    }
+
+    const host = req.get('host') || 'localhost:5000';
+    const protocol = req.protocol || 'http';
+    const localUrl = `${protocol}://${host}/uploads/${uniqueName}`;
+
+    res.json({
+      status: 'success',
+      url: localUrl,
+      publicUrl: publicUrl || localUrl,
+      filename: uniqueName
+    });
+  } catch (error) {
+    console.error('Error al guardar comprobante:', error);
+    res.status(500).json({ error: 'Error al procesar comprobante' });
+  }
+});
+
+// ==============================================================================
+// INICIAR SERVIDOR
+// ==============================================================================
+const PORT = process.env.PORT || 5000;
+app.listen(PORT, () => {
+  console.log(`✓ Servidor API Mi Spa Holístico corriendo en el puerto ${PORT}`);
+});

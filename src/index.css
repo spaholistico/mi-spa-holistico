@@ -1,0 +1,152 @@
+@import "tailwindcss";
+
+@theme {
+  /* Celestial & Medical Cloud Surfaces (Harmonized with official logo) */
+  --color-surface: #f4f9fd;
+  --color-surface-dim: #dbe7f3;
+  --color-surface-bright: #ffffff;
+  --color-surface-container-lowest: #ffffff;
+  --color-surface-container-low: #ecf4fa;
+  --color-surface-container: #e2eef7;
+  --color-surface-container-high: #d5e4f1;
+  --color-surface-container-highest: #c7d9e8;
+  --color-surface-variant: #c7d9e8;
+
+  /* Typography Colors in Deep Celestial Navy */
+  --color-on-surface: #09233e;
+  --color-on-surface-variant: #1e3e60;
+  --color-inverse-surface: #06182c;
+  --color-inverse-on-surface: #f0f7ff;
+  --color-outline: #527a9f;
+  --color-outline-variant: #bed5ea;
+  --color-surface-tint: #0284c7;
+  
+  /* BLUE 1: Luminous Celestial Azure & Medical Blue (Primary buttons, accents, active states) */
+  --color-primary: #0284c7;
+  --color-on-primary: #ffffff;
+  --color-primary-container: #0369a1;
+  --color-on-primary-container: #e0f2fe;
+  --color-inverse-primary: #7dd3fc;
+  
+  /* BLUE 2: Deep Royal & Sapphire Navy (Titles, cloud border, nurse badge) */
+  --color-secondary: #0c3b6d;
+  --color-on-secondary: #ffffff;
+  --color-secondary-container: #dbeafe;
+  --color-on-secondary-container: #1e3a8a;
+  
+  /* GOLD/STAR 3: Celestial Golden Stars of the Logo (Rating, highlight chips, special badges) */
+  --color-tertiary: #d97706;
+  --color-on-tertiary: #ffffff;
+  --color-tertiary-container: #fef3c7;
+  --color-on-tertiary-container: #78350f;
+  
+  --color-error: #e11d48;
+  --color-on-error: #ffffff;
+  --color-error-container: #ffe4e6;
+  --color-on-error-container: #881337;
+  
+  /* Fixed badges & chips */
+  --color-primary-fixed: #bae6fd;
+  --color-primary-fixed-dim: #7dd3fc;
+  --color-on-primary-fixed: #082f49;
+  --color-on-primary-fixed-variant: #0369a1;
+  
+  --color-secondary-fixed: #dbeafe;
+  --color-secondary-fixed-dim: #bfdbfe;
+  --color-on-secondary-fixed: #172554;
+  --color-on-secondary-fixed-variant: #1e40af;
+  
+  --color-tertiary-fixed: #fef08a;
+  --color-tertiary-fixed-dim: #fde047;
+  --color-on-tertiary-fixed: #713f12;
+  --color-on-tertiary-fixed-variant: #854d0e;
+  
+  --color-background: #f4f9fd;
+  --color-on-background: #09233e;
+  
+  --font-headline-sm: "Playfair Display", serif;
+  --font-headline-md: "Playfair Display", serif;
+  --font-headline-lg: "Playfair Display", serif;
+  --font-headline-lg-mobile: "Playfair Display", serif;
+  --font-display-lg: "Playfair Display", serif;
+  --font-display-lg-mobile: "Playfair Display", serif;
+  --font-body-lg: "Plus Jakarta Sans", sans-serif;
+  --font-body-md: "Plus Jakarta Sans", sans-serif;
+  --font-body-sm: "Plus Jakarta Sans", sans-serif;
+  --font-label-lg: "Plus Jakarta Sans", sans-serif;
+  --font-label-md: "Plus Jakarta Sans", sans-serif;
+  --font-label-sm: "Plus Jakarta Sans", sans-serif;
+}
+
+/* Custom Spacing & Typography Utilities */
+.px-gutter-mobile { padding-left: 1rem; padding-right: 1rem; }
+.pt-space-lg { padding-top: 1.75rem; }
+.pb-space-xl { padding-bottom: 3rem; }
+.py-space-xl { padding-top: 3rem; padding-bottom: 3rem; }
+.py-space-xs { padding-top: 0.25rem; padding-bottom: 0.25rem; }
+.pt-space-xs { padding-top: 0.25rem; }
+.mt-space-xl { margin-top: 3rem; }
+.mt-space-xs { margin-top: 0.25rem; }
+.mb-space-md { margin-bottom: 1rem; }
+.mb-space-lg { margin-bottom: 1.75rem; }
+.mb-space-sm { margin-bottom: 0.5rem; }
+.mb-space-xs { margin-bottom: 0.25rem; }
+.p-space-md { padding: 1rem; }
+.p-space-sm { padding: 0.5rem; }
+.p-space-xs { padding: 0.25rem; }
+.px-space-md { padding-left: 1rem; padding-right: 1rem; }
+.px-space-lg { padding-left: 1.75rem; padding-right: 1.75rem; }
+.gap-space-sm { gap: 0.5rem; }
+.gap-space-xs { gap: 0.25rem; }
+.gap-space-md { gap: 1rem; }
+.right-margin-mobile { right: 1.25rem; }
+
+.font-headline-sm { font-family: "Playfair Display", serif; font-size: 20px; line-height: 28px; letter-spacing: 0em; font-weight: 600; }
+.font-headline-md { font-family: "Playfair Display", serif; font-size: 26px; line-height: 34px; letter-spacing: 0em; font-weight: 500; }
+.font-headline-lg { font-family: "Playfair Display", serif; font-size: 36px; line-height: 44px; letter-spacing: -0.01em; font-weight: 500; }
+.font-headline-lg-mobile { font-family: "Playfair Display", serif; font-size: 28px; line-height: 36px; letter-spacing: 0em; font-weight: 500; }
+.font-body-lg { font-family: "Plus Jakarta Sans", sans-serif; font-size: 18px; line-height: 28px; letter-spacing: -0.005em; font-weight: 400; }
+.font-body-md { font-family: "Plus Jakarta Sans", sans-serif; font-size: 16px; line-height: 24px; letter-spacing: 0em; font-weight: 400; }
+.font-body-sm { font-family: "Plus Jakarta Sans", sans-serif; font-size: 14px; line-height: 20px; letter-spacing: 0.01em; font-weight: 400; }
+.font-label-lg { font-family: "Plus Jakarta Sans", sans-serif; font-size: 15px; line-height: 20px; letter-spacing: 0.02em; font-weight: 600; }
+.font-label-md { font-family: "Plus Jakarta Sans", sans-serif; font-size: 13px; line-height: 18px; letter-spacing: 0.04em; font-weight: 500; }
+.font-label-sm { font-family: "Plus Jakarta Sans", sans-serif; font-size: 11px; line-height: 16px; letter-spacing: 0.06em; font-weight: 600; }
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+html {
+  scroll-behavior: smooth;
+  -webkit-text-size-adjust: 100%;
+}
+body {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  overflow-x: hidden;
+}
+::-webkit-scrollbar {
+  display: none;
+}
+
+/* Fluid animations & hardware acceleration */
+* {
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* When any modal is open, completely hide floating chat & bottom nav bar */
+body.modal-open #floating-whatsapp-container {
+  display: none !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+body.modal-open #bottom-navigation-bar {
+  display: none !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+

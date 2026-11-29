@@ -3,12 +3,47 @@ import cors from 'cors';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import nodemailer from 'nodemailer';
+import { createRequire } from 'module';
 import pool from './db.js';
 import dotenv from 'dotenv';
 import fs from 'fs';
 import path from 'path';
 
+const require = createRequire(import.meta.url);
+const webpush = require('web-push');
+
 dotenv.config();
+
+// Configuración de Notificaciones Push Web (VAPID)
+const VAPID_PUBLIC_KEY =
+  process.env.VAPID_PUBLIC_KEY ||
+  'BCsoFiCG-HKOUHYs6H7omsFQxuxxvgNmDNqZxMHae4Ms3s8nqY1ULuTblPq3PjI0taWP-DpqIuebotEJlKgC1Tc';
+const VAPID_PRIVATE_KEY =
+  process.env.VAPID_PRIVATE_KEY ||
+  'Dlr6o_N_9bOJhYMukl_z37IQFVBoOA3QnVEdoDrPQZk';
+const VAPID_SUBJECT = process.env.VAPID_SUBJECT || 'mailto:spaholistico31@gmail.com';
+
+webpush.setVapidDetails(VAPID_SUBJECT, VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY);
+
+// Asegurar tabla de suscripciones push al iniciar el servidor
+async function ensurePushSubscriptionsTable() {
+  try {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS push_subscriptions (
+        id SERIAL PRIMARY KEY,
+        usuario_id INT REFERENCES usuarios(id) ON DELETE CASCADE,
+        rol VARCHAR(30) DEFAULT 'cliente',
+        endpoint TEXT UNIQUE NOT NULL,
+        p256dh TEXT NOT NULL,
+        auth TEXT NOT NULL,
+        fecha_creacion TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      )
+    `);
+  } catch (err) {
+    console.warn('Aviso al verificar tabla push_subscriptions:', err.message);
+  }
+}
+ensurePushSubscriptionsTable();
 
 const app = express();
 app.set('trust proxy', 1);
@@ -818,7 +853,19 @@ app.post('/api/citas', async (req, res) => {
       [resolvedUserId, resolvedServicioId, fecha_cita, hora_cita, metodo_pago, referencia_pago, comprobante_url, finalNotas, codigo_reserva]
     );
 
-    res.status(201).json({ status: 'success', data: nuevaCita.rows[0] });
+    const citaCreada = nuevaCita.rows[0];
+
+    // Notificar por Push Web a la Licenciada / Administradores (asíncrono sin bloquear respuesta)
+    notifyAdminsNewBooking({
+      citaId: citaCreada.id,
+      clientName: cliente_nombre || 'Un paciente',
+      serviceName: servicio_nombre || 'un servicio de spa',
+      fechaCita: fecha_cita,
+      horaCita: hora_cita,
+      codigoReserva: codigo_reserva,
+    }).catch((e) => console.warn('Aviso push admin:', e.message));
+
+    res.status(201).json({ status: 'success', data: citaCreada });
   } catch (err) {
     console.error('Error al registrar cita:', err.message);
     res.status(500).json({ error: 'Error al registrar la cita.' });
@@ -844,6 +891,9 @@ app.put('/api/citas/:id', async (req, res) => {
       return res.status(400).json({ error: 'ID de cita inválido.' });
     }
 
+    const prevRes = await pool.query('SELECT estado FROM citas WHERE id = $1', [numId]);
+    const prevEstado = prevRes.rows[0]?.estado;
+
     const result = await pool.query(
       `UPDATE citas SET
         fecha_cita = COALESCE($1, fecha_cita),
@@ -860,6 +910,13 @@ app.put('/api/citas/:id', async (req, res) => {
 
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Cita no encontrada.' });
+    }
+
+    // Si la cita pasó a estado 'confirmada', enviar notificación Push al usuario
+    if (estado === 'confirmada' && prevEstado !== 'confirmada') {
+      notifyClientBookingConfirmed(numId).catch((e) =>
+        console.warn('Aviso push cliente:', e.message)
+      );
     }
 
     res.json({ status: 'success', message: 'Cita actualizada.', data: result.rows[0] });
@@ -887,6 +944,13 @@ app.put('/api/citas/:id/estado', async (req, res) => {
 
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Cita no encontrada.' });
+    }
+
+    // Cuando la licenciada acepta/confirma la reserva, enviar Push Web al cliente
+    if (estado === 'confirmada') {
+      notifyClientBookingConfirmed(numId).catch((e) =>
+        console.warn('Aviso push cliente:', e.message)
+      );
     }
 
     res.json({ status: 'success', data: result.rows[0] });
@@ -972,6 +1036,201 @@ app.post('/api/upload-comprobante', async (req, res) => {
   } catch (error) {
     console.error('Error al guardar comprobante:', error);
     res.status(500).json({ error: 'Error al procesar comprobante' });
+  }
+});
+
+// ==============================================================================
+// 5. NOTIFICACIONES PUSH WEB (VAPID + SERVICE WORKER)
+// ==============================================================================
+
+async function sendPushToSubscriptions(rows, payload) {
+  if (!rows || rows.length === 0) return { sent: 0, failed: 0 };
+  let sent = 0;
+  let failed = 0;
+
+  await Promise.all(
+    rows.map(async (sub) => {
+      const pushSubscription = {
+        endpoint: sub.endpoint,
+        keys: {
+          p256dh: sub.p256dh,
+          auth: sub.auth,
+        },
+      };
+      try {
+        await webpush.sendNotification(pushSubscription, JSON.stringify(payload));
+        sent++;
+      } catch (err) {
+        failed++;
+        // Eliminar suscripciones expiradas o revocadas por el usuario
+        if (err.statusCode === 404 || err.statusCode === 410) {
+          await pool
+            .query('DELETE FROM push_subscriptions WHERE endpoint = $1', [sub.endpoint])
+            .catch(() => {});
+        } else {
+          console.warn('Error enviando notificación push:', err.statusCode || err.message);
+        }
+      }
+    })
+  );
+
+  return { sent, failed };
+}
+
+async function notifyAdminsNewBooking({
+  citaId,
+  clientName,
+  serviceName,
+  fechaCita,
+  horaCita,
+  codigoReserva,
+}) {
+  try {
+    const subs = await pool.query(`
+      SELECT DISTINCT ps.endpoint, ps.p256dh, ps.auth
+      FROM push_subscriptions ps
+      LEFT JOIN usuarios u ON ps.usuario_id = u.id
+      WHERE ps.rol IN ('admin', 'terapeuta')
+         OR u.rol IN ('admin', 'terapeuta')
+         OR LOWER(u.email) = 'spaholistico31@gmail.com'
+    `);
+
+    if (subs.rows.length === 0) return;
+
+    const fechaTexto = fechaCita ? String(fechaCita).split('T')[0] : '';
+    const horaTexto = formatTimeSlot12h(horaCita);
+
+    await sendPushToSubscriptions(subs.rows, {
+      title: `📅 Nueva Reserva ${codigoReserva || ''}`.trim(),
+      body: `${clientName || 'Un paciente'} reservó ${serviceName || 'un servicio'} para el ${fechaTexto} a las ${horaTexto}.`,
+      icon: '/logo.jpg',
+      badge: '/logo.jpg',
+      tag: `nueva-cita-${citaId}`,
+      url: '/',
+    });
+  } catch (err) {
+    console.warn('No se pudo notificar a administradores:', err.message);
+  }
+}
+
+async function notifyClientBookingConfirmed(citaId) {
+  try {
+    const citaRes = await pool.query(
+      `SELECT c.*, s.nombre AS servicio_nombre, u.nombre AS cliente_nombre
+       FROM citas c
+       LEFT JOIN servicios s ON c.servicio_id = s.id
+       LEFT JOIN usuarios u ON c.usuario_id = u.id
+       WHERE c.id = $1`,
+      [citaId]
+    );
+
+    if (citaRes.rows.length === 0) return;
+    const cita = citaRes.rows[0];
+    if (!cita.usuario_id) return;
+
+    const subs = await pool.query(
+      'SELECT endpoint, p256dh, auth FROM push_subscriptions WHERE usuario_id = $1',
+      [cita.usuario_id]
+    );
+
+    if (subs.rows.length === 0) return;
+
+    let fechaTexto = '';
+    if (cita.fecha_cita) {
+      if (typeof cita.fecha_cita === 'string') {
+        fechaTexto = cita.fecha_cita.split('T')[0];
+      } else {
+        const d = new Date(cita.fecha_cita);
+        fechaTexto = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      }
+    }
+
+    const horaTexto = formatTimeSlot12h(cita.hora_cita);
+    const serviceName = cita.servicio_nombre || 'tu tratamiento';
+
+    await sendPushToSubscriptions(subs.rows, {
+      title: '✅ ¡Tu reserva fue confirmada!',
+      body: `La Lic. Mirian Martínez aceptó tu cita de ${serviceName} para el ${fechaTexto} a las ${horaTexto}. ¡Te esperamos en Mi Spa Holístico!`,
+      icon: '/logo.jpg',
+      badge: '/logo.jpg',
+      tag: `cita-confirmada-${cita.id}`,
+      url: '/',
+    });
+  } catch (err) {
+    console.warn('No se pudo notificar al cliente:', err.message);
+  }
+}
+
+// Obtener clave pública VAPID para suscripción del navegador
+app.get('/api/push/vapid-public-key', (req, res) => {
+  res.json({
+    status: 'success',
+    publicKey: VAPID_PUBLIC_KEY,
+  });
+});
+
+// Guardar o actualizar la suscripción Push de un usuario/administrador
+app.post('/api/push/subscribe', async (req, res) => {
+  const { usuario_id, email, rol = 'cliente', subscription } = req.body;
+
+  if (!subscription || !subscription.endpoint || !subscription.keys?.p256dh || !subscription.keys?.auth) {
+    return res.status(400).json({ error: 'Suscripción push inválida o incompleta.' });
+  }
+
+  try {
+    let resolvedUserId = null;
+    let resolvedRol = rol || 'cliente';
+
+    if (usuario_id && !isNaN(parseInt(usuario_id, 10))) {
+      const uRes = await pool.query('SELECT id, rol FROM usuarios WHERE id = $1', [parseInt(usuario_id, 10)]);
+      if (uRes.rows.length > 0) {
+        resolvedUserId = uRes.rows[0].id;
+        resolvedRol = uRes.rows[0].rol || resolvedRol;
+      }
+    }
+
+    if (!resolvedUserId && email) {
+      const uRes = await pool.query('SELECT id, rol FROM usuarios WHERE LOWER(email) = LOWER($1)', [email.trim()]);
+      if (uRes.rows.length > 0) {
+        resolvedUserId = uRes.rows[0].id;
+        resolvedRol = uRes.rows[0].rol || resolvedRol;
+      }
+    }
+
+    await pool.query(
+      `INSERT INTO push_subscriptions (usuario_id, rol, endpoint, p256dh, auth)
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (endpoint) DO UPDATE
+       SET usuario_id = EXCLUDED.usuario_id,
+           rol = EXCLUDED.rol,
+           p256dh = EXCLUDED.p256dh,
+           auth = EXCLUDED.auth`,
+      [resolvedUserId, resolvedRol, subscription.endpoint, subscription.keys.p256dh, subscription.keys.auth]
+    );
+
+    res.status(201).json({
+      status: 'success',
+      message: 'Notificaciones push activadas correctamente.',
+    });
+  } catch (error) {
+    console.error('Error al guardar suscripción push:', error);
+    res.status(500).json({ error: 'Error al registrar suscripción push.' });
+  }
+});
+
+// Eliminar suscripción Push (cuando el usuario desactiva notificaciones)
+app.post('/api/push/unsubscribe', async (req, res) => {
+  const { endpoint } = req.body;
+  if (!endpoint) {
+    return res.status(400).json({ error: 'Endpoint requerido.' });
+  }
+
+  try {
+    await pool.query('DELETE FROM push_subscriptions WHERE endpoint = $1', [endpoint]);
+    res.json({ status: 'success', message: 'Notificaciones push desactivadas.' });
+  } catch (error) {
+    console.error('Error al eliminar suscripción push:', error);
+    res.status(500).json({ error: 'Error al desactivar suscripción push.' });
   }
 });
 

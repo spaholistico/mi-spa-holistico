@@ -106,3 +106,14 @@ SET rol = 'admin',
 UPDATE usuarios
 SET rol = 'cliente'
 WHERE email <> 'spaholistico31@gmail.com';
+
+-- 4. TABLA DE SUSCRIPCIONES PUSH WEB (Notificaciones en navegador y celular)
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  id SERIAL PRIMARY KEY,
+  usuario_id INT REFERENCES usuarios(id) ON DELETE CASCADE,
+  rol VARCHAR(30) DEFAULT 'cliente',
+  endpoint TEXT UNIQUE NOT NULL,
+  p256dh TEXT NOT NULL,
+  auth TEXT NOT NULL,
+  fecha_creacion TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);

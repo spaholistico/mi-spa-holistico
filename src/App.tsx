@@ -17,6 +17,8 @@ import { LoginScreen } from "./components/LoginScreen";
 import { WorkingHoursBanner } from "./components/WorkingHoursBanner";
 import { AdminLandingPage } from "./components/AdminLandingPage";
 import { ResetPasswordScreen } from "./components/ResetPasswordScreen";
+import { PushNotificationButton } from "./components/PushNotificationButton";
+import { syncExistingPushSubscription } from "./utils/pushNotifications";
 
 export default function App() {
   const [services, setServices] = useState<ServiceCategory[]>(getStoredServices);
@@ -102,6 +104,13 @@ export default function App() {
   };
 
   const isAdmin = currentUser?.role === "admin" || currentUser?.role === "terapeuta";
+
+  // Sincronizar suscripción push existente cuando el usuario tiene sesión iniciada
+  useEffect(() => {
+    if (currentUser) {
+      syncExistingPushSubscription(currentUser);
+    }
+  }, [currentUser]);
 
   const handleLoginSuccess = (user: UserSession) => {
     setCurrentUser(user);
@@ -277,6 +286,7 @@ export default function App() {
         onSaveProducts={handleUpdateProducts}
         services={services}
         onSaveServices={handleUpdateServices}
+        currentUser={currentUser}
       />
     );
   }
@@ -314,15 +324,23 @@ export default function App() {
                   Bienvenido(a), <strong className="font-semibold">{currentUser.name}</strong>
                 </span>
               </div>
-              {isAdmin && (
-                <button
-                  onClick={handleOpenAdminView}
-                  className="px-3 py-1 rounded-full bg-secondary text-white font-label-sm text-xs font-bold hover:bg-secondary/90 transition-all flex items-center gap-1 shadow-2xs cursor-pointer ml-auto"
-                >
-                  <span className="material-symbols-outlined text-[15px]">admin_panel_settings</span>
-                  <span>Panel Administrador</span>
-                </button>
-              )}
+              <div className="flex items-center gap-2 ml-auto flex-wrap">
+                <PushNotificationButton
+                  currentUser={currentUser}
+                  variant="compact"
+                  labelIdle={isAdmin ? "Activar Alertas" : "Activar Avisos"}
+                  labelActive="Avisos Activos"
+                />
+                {isAdmin && (
+                  <button
+                    onClick={handleOpenAdminView}
+                    className="px-3 py-1.5 rounded-xl bg-secondary text-white font-label-sm text-xs font-bold hover:bg-secondary/90 transition-all flex items-center gap-1 shadow-2xs cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-[15px]">admin_panel_settings</span>
+                    <span>Panel Administrador</span>
+                  </button>
+                )}
+              </div>
             </div>
           </div>
 

@@ -12,6 +12,8 @@ import {
   deleteStoredBooking,
 } from "../data/bookings";
 import { getApiUrl } from "../data/api";
+import { UserSession } from "./LoginModal";
+import { PushNotificationButton } from "./PushNotificationButton";
 
 interface AdminLandingPageProps {
   onBack: () => void;
@@ -19,6 +21,7 @@ interface AdminLandingPageProps {
   onSaveProducts: (updated: HolisticProduct[]) => void;
   services: ServiceCategory[];
   onSaveServices: (updated: ServiceCategory[]) => void;
+  currentUser?: UserSession;
 }
 
 export const AdminLandingPage: React.FC<AdminLandingPageProps> = ({
@@ -27,6 +30,7 @@ export const AdminLandingPage: React.FC<AdminLandingPageProps> = ({
   onSaveProducts,
   services,
   onSaveServices,
+  currentUser,
 }) => {
   // Main Tab: "products", "services", or "bookings"
   const [activeSection, setActiveSection] = useState<"products" | "services" | "bookings">("bookings");
@@ -1592,6 +1596,15 @@ export const AdminLandingPage: React.FC<AdminLandingPageProps> = ({
                   </span>
                   <span>{isSyncingCitas ? "Sincronizando..." : "Actualizar"}</span>
                 </button>
+                {currentUser && (
+                  <PushNotificationButton
+                    currentUser={currentUser}
+                    variant="compact"
+                    labelIdle="Activar Alertas"
+                    labelActive="Alertas Activas"
+                    onStatusMessage={showNotification}
+                  />
+                )}
               </div>
             </div>
 

@@ -3,6 +3,7 @@ import { ALL_TREATMENTS, Treatment } from "../data/services";
 import { UserSession } from "./LoginModal";
 import { Booking, addStoredBooking, getBlockedSlots } from "../data/bookings";
 import { getApiUrl } from "../data/api";
+import { PushNotificationButton } from "./PushNotificationButton";
 
 interface BookingWizardProps {
   selectedTreatment: Treatment;
@@ -1004,9 +1005,19 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                 )}
               </div>
 
-              <p className="font-body-sm text-body-sm text-on-surface-variant mb-space-lg">
+              <p className="font-body-sm text-body-sm text-on-surface-variant mb-space-md">
                 Miriam Martínez y el equipo te contactarán por WhatsApp para reconfirmar detalles preparatorios de tu sesión.
               </p>
+
+              {currentUser && (
+                <div className="w-full mb-space-md">
+                  <PushNotificationButton
+                    currentUser={currentUser}
+                    variant="banner"
+                    labelIdle="Activar Notificaciones"
+                  />
+                </div>
+              )}
 
               <div className="w-full flex flex-col gap-space-xs">
                 <a

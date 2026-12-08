@@ -60,6 +60,13 @@ app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ limit: '10mb', extended: true }));
 
 // ==============================================================================
+// 0. HEALTH CHECK (Para despertar Render rápido desde el frontend)
+// ==============================================================================
+app.get('/api/health', (req, res) => {
+  res.json({ status: 'ok', timestamp: new Date().toISOString() });
+});
+
+// ==============================================================================
 // 1. RUTAS DE USUARIOS Y AUTENTICACIÓN
 // ==============================================================================
 
@@ -67,10 +74,16 @@ app.use(express.urlencoded({ limit: '10mb', extended: true }));
 app.post('/api/usuarios/login', async (req, res) => {
   const { email, password } = req.body;
 
+  if (!email || !password) {
+    return res.status(400).json({ error: 'Por favor ingresa tu correo y contraseña.' });
+  }
+
+  const cleanEmail = String(email).trim().toLowerCase();
+
   try {
     const result = await pool.query(
-      'SELECT id, nombre, email, clave_encriptada, telefono, rol FROM usuarios WHERE email = $1',
-      [email]
+      'SELECT id, nombre, email, clave_encriptada, telefono, rol FROM usuarios WHERE LOWER(email) = $1',
+      [cleanEmail]
     );
 
     if (result.rows.length === 0) {
@@ -104,8 +117,14 @@ app.post('/api/usuarios/login', async (req, res) => {
 app.post('/api/usuarios/registro', async (req, res) => {
   const { nombre, email, telefono, password, rol = 'cliente' } = req.body;
 
+  if (!nombre || !email || !password) {
+    return res.status(400).json({ error: 'Nombre, correo y contraseña son obligatorios.' });
+  }
+
+  const cleanEmail = String(email).trim().toLowerCase();
+
   try {
-    const existe = await pool.query('SELECT id FROM usuarios WHERE email = $1', [email]);
+    const existe = await pool.query('SELECT id FROM usuarios WHERE LOWER(email) = $1', [cleanEmail]);
     if (existe.rows.length > 0) {
       return res.status(400).json({ error: 'El correo ya está registrado.' });
     }
@@ -115,7 +134,7 @@ app.post('/api/usuarios/registro', async (req, res) => {
 
     const result = await pool.query(
       'INSERT INTO usuarios (nombre, email, clave_encriptada, telefono, rol) VALUES ($1, $2, $3, $4, $5) RETURNING id, nombre, email, telefono, rol',
-      [nombre, email, clave_encriptada, telefono, rol]
+      [nombre.trim(), cleanEmail, clave_encriptada, telefono, rol]
     );
 
     res.status(201).json({
@@ -145,14 +164,17 @@ app.get('/api/usuarios', async (req, res) => {
 // SISTEMA DE RECUPERACIÓN DE CONTRASEÑA (PASSWORD RESET TOKEN)
 // ==============================================================================
 
-// Helper para configurar el transporte de correo si hay credenciales SMTP o Gmail
+// Helper para configurar el transporte SMTP/Gmail con timeouts cortos (evita bloqueos largos)
 const createMailTransporter = () => {
-  // Opción 1: Gmail directo (la forma más sencilla: EMAIL_USER y EMAIL_PASS contraseña de aplicación)
+  // Opción 1: Gmail directo (EMAIL_USER y EMAIL_PASS contraseña de aplicación de 16 letras)
   if (process.env.EMAIL_USER && process.env.EMAIL_PASS) {
     return nodemailer.createTransport({
       service: 'gmail',
+      connectionTimeout: 8000,
+      greetingTimeout: 8000,
+      socketTimeout: 10000,
       auth: {
-        user: process.env.EMAIL_USER,
+        user: process.env.EMAIL_USER.trim(),
         pass: process.env.EMAIL_PASS.replace(/\s+/g, ''),
       },
     });
@@ -161,17 +183,115 @@ const createMailTransporter = () => {
   // Opción 2: Servidor SMTP estándar
   if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) {
     return nodemailer.createTransport({
-      host: process.env.SMTP_HOST,
+      host: process.env.SMTP_HOST.trim(),
       port: Number(process.env.SMTP_PORT) || 587,
       secure: Number(process.env.SMTP_PORT) === 465,
+      connectionTimeout: 8000,
+      greetingTimeout: 8000,
+      socketTimeout: 10000,
       auth: {
-        user: process.env.SMTP_USER,
+        user: process.env.SMTP_USER.trim(),
         pass: process.env.SMTP_PASS,
       },
     });
   }
   return null;
 };
+
+// Envío inteligente de correo: soporta APIs HTTP (Resend/Brevo, ideales para Render Free) + Gmail/SMTP
+async function sendRecoveryEmail({ to, subject, text, html }) {
+  const fromEmail = process.env.EMAIL_FROM || process.env.EMAIL_USER || process.env.SMTP_USER || 'no-reply@mispaholistico.com';
+
+  // Prioridad 1: Resend API por HTTPS (puerto 443, nunca bloqueado en Render)
+  if (process.env.RESEND_API_KEY) {
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 10000);
+      const res = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${process.env.RESEND_API_KEY.trim()}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: process.env.RESEND_FROM || `Mi Spa Holístico <onboarding@resend.dev>`,
+          to: [to],
+          subject,
+          text,
+          html,
+        }),
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
+      if (res.ok) {
+        console.log(`✉️ Correo enviado vía Resend API a: ${to}`);
+        return { emailSent: true, emailError: null };
+      }
+      const errBody = await res.text().catch(() => '');
+      console.error('❌ Error Resend API:', res.status, errBody);
+      return { emailSent: false, emailError: `Resend (${res.status})` };
+    } catch (err) {
+      console.error('❌ Error conectando con Resend API:', err.message);
+      return { emailSent: false, emailError: err.message };
+    }
+  }
+
+  // Prioridad 2: Brevo API por HTTPS (puerto 443, nunca bloqueado en Render)
+  if (process.env.BREVO_API_KEY) {
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 10000);
+      const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        headers: {
+          'api-key': process.env.BREVO_API_KEY.trim(),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          sender: { name: 'Mi Spa Holístico', email: fromEmail },
+          to: [{ email: to }],
+          subject,
+          textContent: text,
+          htmlContent: html,
+        }),
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
+      if (res.ok) {
+        console.log(`✉️ Correo enviado vía Brevo API a: ${to}`);
+        return { emailSent: true, emailError: null };
+      }
+      const errBody = await res.text().catch(() => '');
+      console.error('❌ Error Brevo API:', res.status, errBody);
+      return { emailSent: false, emailError: `Brevo (${res.status})` };
+    } catch (err) {
+      console.error('❌ Error conectando con Brevo API:', err.message);
+      return { emailSent: false, emailError: err.message };
+    }
+  }
+
+  // Prioridad 3: Nodemailer (Gmail / SMTP) con timeout estricto de 10s
+  const transporter = createMailTransporter();
+  if (!transporter) {
+    console.warn('⚠️ AVISO: No hay credenciales de envío configuradas (RESEND_API_KEY, BREVO_API_KEY o EMAIL_USER/EMAIL_PASS).');
+    return { emailSent: false, emailError: 'Sin credenciales de correo configuradas en el servidor' };
+  }
+
+  try {
+    await transporter.sendMail({
+      from: `"Mi Spa Holístico" <${fromEmail}>`,
+      to,
+      subject,
+      text,
+      html,
+    });
+    console.log(`✉️ Correo con código de 6 dígitos enviado satisfactoriamente a: ${to}`);
+    return { emailSent: true, emailError: null };
+  } catch (mailErr) {
+    console.error('❌ Error al enviar correo con nodemailer:', mailErr.message);
+    return { emailSent: false, emailError: mailErr.message };
+  }
+}
 
 // 1. SOLICITUD: Genera token criptográfico y envía el enlace temporal
 app.post('/api/auth/forgot-password', async (req, res) => {
@@ -222,70 +342,55 @@ app.post('/api/auth/forgot-password', async (req, res) => {
     console.log(`🔗 Enlace Alternativo: ${resetUrl}`);
     console.log('======================================================\n');
 
-    // Envío del correo vía Nodemailer con el código de 6 dígitos
-    const transporter = createMailTransporter();
-    let emailSent = false;
-    let emailError = null;
-
-    if (transporter) {
-      try {
-        await transporter.sendMail({
-          from: `"Mi Spa Holístico" <${process.env.EMAIL_USER || process.env.SMTP_USER || 'no-reply@mispaholistico.com'}>`,
-          to: usuario.email,
-          subject: `Código de Recuperación: ${resetCode} — Mi Spa Holístico`,
-          text: `Hola ${usuario.nombre},\n\nTu código de verificación de 6 dígitos para restablecer tu contraseña en Mi Spa Holístico es:\n\n${resetCode}\n\n(Este código es válido durante 15 minutos).\n\nTambién puedes usar este enlace directo:\n${resetUrl}\n\nSi no solicitaste este código, puedes ignorar este mensaje.`,
-          html: `
-            <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; background-color: #f8fafc; padding: 24px; border-radius: 16px; border: 1px solid #e2e8f0;">
-              <div style="text-align: center; margin-bottom: 24px;">
-                <h1 style="color: #034b75; margin-bottom: 4px; font-size: 24px;">Mi Spa Holístico</h1>
-                <p style="color: #64748b; font-size: 14px; margin: 0;">Santuario de Salud & Bienestar</p>
+    // Envío del correo (Resend / Brevo HTTPS o Gmail/SMTP con timeout corto)
+    const { emailSent, emailError } = await sendRecoveryEmail({
+      to: usuario.email,
+      subject: `Código de Recuperación: ${resetCode} — Mi Spa Holístico`,
+      text: `Hola ${usuario.nombre},\n\nTu código de verificación de 6 dígitos para restablecer tu contraseña en Mi Spa Holístico es:\n\n${resetCode}\n\n(Este código es válido durante 15 minutos).\n\nTambién puedes usar este enlace directo:\n${resetUrl}\n\nSi no solicitaste este código, puedes ignorar este mensaje.`,
+      html: `
+        <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; background-color: #f8fafc; padding: 24px; border-radius: 16px; border: 1px solid #e2e8f0;">
+          <div style="text-align: center; margin-bottom: 24px;">
+            <h1 style="color: #034b75; margin-bottom: 4px; font-size: 24px;">Mi Spa Holístico</h1>
+            <p style="color: #64748b; font-size: 14px; margin: 0;">Santuario de Salud & Bienestar</p>
+          </div>
+          <div style="background-color: #ffffff; padding: 28px; border-radius: 12px; border: 1px solid #e2e8f0; text-align: center;">
+            <h2 style="color: #0f172a; font-size: 18px; margin-top: 0;">Hola, ${usuario.nombre}</h2>
+            <p style="color: #475569; font-size: 15px; line-height: 1.6; margin-bottom: 20px;">
+              Hemos recibido una solicitud para restablecer tu contraseña. Usa el siguiente código de 6 dígitos en la aplicación:
+            </p>
+            
+            <div style="background-color: #f0f7ff; border: 2px dashed #0284c7; border-radius: 12px; padding: 18px 24px; margin: 20px auto; max-width: 320px;">
+              <p style="color: #0369a1; font-size: 12px; text-transform: uppercase; letter-spacing: 1.5px; margin: 0 0 6px 0; font-weight: bold;">Código de Verificación</p>
+              <div style="font-size: 38px; font-weight: 800; letter-spacing: 8px; color: #034b75; font-family: monospace;">
+                ${resetCode}
               </div>
-              <div style="background-color: #ffffff; padding: 28px; border-radius: 12px; border: 1px solid #e2e8f0; text-align: center;">
-                <h2 style="color: #0f172a; font-size: 18px; margin-top: 0;">Hola, ${usuario.nombre}</h2>
-                <p style="color: #475569; font-size: 15px; line-height: 1.6; margin-bottom: 20px;">
-                  Hemos recibido una solicitud para restablecer tu contraseña. Usa el siguiente código de 6 dígitos en la aplicación:
-                </p>
-                
-                <div style="background-color: #f0f7ff; border: 2px dashed #0284c7; border-radius: 12px; padding: 18px 24px; margin: 20px auto; max-width: 320px;">
-                  <p style="color: #0369a1; font-size: 12px; text-transform: uppercase; letter-spacing: 1.5px; margin: 0 0 6px 0; font-weight: bold;">Código de Verificación</p>
-                  <div style="font-size: 38px; font-weight: 800; letter-spacing: 8px; color: #034b75; font-family: monospace;">
-                    ${resetCode}
-                  </div>
-                  <p style="color: #64748b; font-size: 12px; margin: 6px 0 0 0;">Válido durante 15 minutos</p>
-                </div>
-
-                <p style="color: #64748b; font-size: 13px; line-height: 1.5; margin-top: 24px;">
-                  O si prefieres, pulsa el botón directo para cambiarla automáticamente:
-                </p>
-                <div style="margin: 16px 0;">
-                  <a href="${resetUrl}" style="background-color: #0284c7; color: #ffffff; padding: 12px 28px; text-decoration: none; border-radius: 50px; font-weight: bold; font-size: 14px; display: inline-block;">
-                    Restablecer Mi Contraseña
-                  </a>
-                </div>
-
-                <p style="color: #94a3b8; font-size: 12px; margin-top: 24px; border-top: 1px solid #f1f5f9; padding-top: 14px;">
-                  Si no realizaste esta solicitud, puedes ignorar este correo; tu cuenta permanece completamente segura.
-                </p>
-              </div>
+              <p style="color: #64748b; font-size: 12px; margin: 6px 0 0 0;">Válido durante 15 minutos</p>
             </div>
-          `,
-        });
-        emailSent = true;
-        console.log(`✉️ Correo con código de 6 dígitos enviado satisfactoriamente a: ${usuario.email}`);
-      } catch (mailErr) {
-        emailError = mailErr.message;
-        console.error('❌ Error al enviar correo con nodemailer:', mailErr.message);
-      }
-    } else {
-      console.warn('⚠️ AVISO: No hay credenciales de envío en .env (EMAIL_USER y EMAIL_PASS).');
-    }
+
+            <p style="color: #64748b; font-size: 13px; line-height: 1.5; margin-top: 24px;">
+              O si prefieres, pulsa el botón directo para cambiarla automáticamente:
+            </p>
+            <div style="margin: 16px 0;">
+              <a href="${resetUrl}" style="background-color: #0284c7; color: #ffffff; padding: 12px 28px; text-decoration: none; border-radius: 50px; font-weight: bold; font-size: 14px; display: inline-block;">
+                Restablecer Mi Contraseña
+              </a>
+            </div>
+
+            <p style="color: #94a3b8; font-size: 12px; margin-top: 24px; border-top: 1px solid #f1f5f9; padding-top: 14px;">
+              Si no realizaste esta solicitud, puedes ignorar este correo; tu cuenta permanece completamente segura.
+            </p>
+          </div>
+        </div>
+      `,
+    });
 
     res.json({
       status: 'success',
       message: emailSent
         ? `Hemos enviado un código de 6 dígitos a ${usuario.email}. Ingrésalo a continuación para crear tu nueva contraseña.`
-        : `Se generó el código de 6 dígitos para ${usuario.email}. No se pudo conectar al servidor de correo (${emailError || 'sin credenciales'}), pero puedes ingresarlo directamente en pantalla.`,
+        : `Se generó tu código de verificación, pero el servidor de correo no pudo enviarlo (${emailError || 'sin credenciales'}). Puedes usar el código que aparece abajo para continuar.`,
       emailSent,
+      emailError,
       email: usuario.email,
       resetCode,
       resetUrl

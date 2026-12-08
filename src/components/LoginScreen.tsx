@@ -1,9 +1,36 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { UserSession } from "./LoginModal";
 import { getApiUrl } from "../data/api";
 
 interface LoginScreenProps {
   onLoginSuccess: (user: UserSession) => void;
+}
+
+async function fetchJsonWithTimeout(
+  url: string,
+  options: RequestInit,
+  timeoutMs: number = 15000
+): Promise<{ ok: boolean; status: number; data: any }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { ...options, signal: controller.signal });
+    const text = await res.text();
+    let data: any = {};
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch {
+      data = { error: "El servidor está iniciando o devolvió una respuesta inválida. Intenta de nuevo en unos segundos." };
+    }
+    return { ok: res.ok, status: res.status, data };
+  } catch (err: any) {
+    if (err?.name === "AbortError") {
+      throw new Error("El servidor tardó demasiado en responder (puede estar despertando en Render). Intenta pulsar el botón de nuevo.");
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
@@ -16,13 +43,23 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
   const [rememberMe, setRememberMe] = useState(true);
   const [errorMsg, setErrorMsg] = useState("");
   const [forgotSuccessMsg, setForgotSuccessMsg] = useState("");
+  const [emailSentStatus, setEmailSentStatus] = useState<boolean | null>(null);
+  const [fallbackResetCode, setFallbackResetCode] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [loadingHint, setLoadingHint] = useState("Verificando...");
   const [forgotStep, setForgotStep] = useState<"email" | "code">("email");
   const [resetCode, setResetCode] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [resetSuccess, setResetSuccess] = useState(false);
+
+  // Despertar el backend en segundo plano apenas carga la pantalla (evita esperas largas en Render)
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch(`${getApiUrl()}/api/health`, { signal: controller.signal }).catch(() => {});
+    return () => controller.abort();
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -39,6 +76,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
     }
 
     setIsLoading(true);
+    setLoadingHint("Verificando...");
+    const slowTimer = setTimeout(() => {
+      setLoadingHint("Conectando con el servidor...");
+    }, 3500);
 
     // 0. ACCESO DIRECTO ADMINISTRADOR / SPA HOLÍSTICO
     const cleanEmail = email.trim().toLowerCase();
@@ -47,6 +88,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
         cleanEmail === "spaholistico31@gmail.com") &&
       (password === "spaholistico123$1." || password === "admin123")
     ) {
+      clearTimeout(slowTimer);
       setTimeout(() => {
         setIsLoading(false);
         const adminSession: UserSession = {
@@ -56,7 +98,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
           phone: "04125199036",
         };
         onLoginSuccess(adminSession);
-      }, 400);
+      }, 300);
       return;
     }
 
@@ -67,26 +109,25 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
         // ----------------------------------------------------
         // 1. FLUJO DE REGISTRO (Envía datos a PostgreSQL)
         // ----------------------------------------------------
-        console.log("🟢 Enviando registro a Node.js...", { name, email, phone });
+        const { ok, data } = await fetchJsonWithTimeout(
+          `${API_URL}/api/usuarios/registro`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              nombre: name,
+              email: cleanEmail,
+              password: password,
+              telefono: phone,
+            }),
+          },
+          15000
+        );
 
-        const res = await fetch(`${API_URL}/api/usuarios/registro`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            nombre: name,
-            email: email.trim().toLowerCase(),
-            password: password,
-            telefono: phone,
-          }),
-        });
-
-        const data = await res.json();
-
-        if (!res.ok) {
+        if (!ok) {
           throw new Error(data.error || "Ocurrió un error al registrar el usuario.");
         }
 
-        // Si el registro fue exitoso, iniciar la sesión en la app
         const user: UserSession = {
           id: data.usuario.id,
           name: data.usuario.nombre,
@@ -97,37 +138,35 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
 
         alert("¡Registro exitoso! Bienvenido/a a la web.");
         onLoginSuccess(user);
-
       } else {
         // ----------------------------------------------------
         // 2. FLUJO DE INICIO DE SESIÓN (Verifica en PostgreSQL)
         // ----------------------------------------------------
-        console.log("🟢 Validando login en Node.js...", { email });
+        const { ok, data } = await fetchJsonWithTimeout(
+          `${API_URL}/api/usuarios/login`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              email: cleanEmail,
+              password: password,
+            }),
+          },
+          15000
+        );
 
-        const res = await fetch(`${API_URL}/api/usuarios/login`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            email: email.trim().toLowerCase(),
-            password: password,
-          }),
-        });
-
-        const data = await res.json();
-
-        if (!res.ok) {
-          throw new Error(data.error || "Credenciales incorrectas.");
+        if (!ok) {
+          throw new Error(data.error || "Correo o contraseña incorrectos.");
         }
 
-        const normalizedEmail = email.trim().toLowerCase();
         const isAdminUser =
           data.usuario.rol === "admin" ||
-          normalizedEmail === "spaholistico31@gmail.com";
+          cleanEmail === "spaholistico31@gmail.com";
 
         const isTherapist =
           data.usuario.rol === "terapeuta" ||
-          email.toLowerCase().includes("miriam") ||
-          email.toLowerCase().includes("terapeuta");
+          cleanEmail.includes("miriam") ||
+          cleanEmail.includes("terapeuta");
 
         const user: UserSession = {
           id: data.usuario.id,
@@ -143,6 +182,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
       console.error("🔴 Error en la autenticación:", err);
       setErrorMsg(err.message || "No se pudo conectar con el servidor backend.");
     } finally {
+      clearTimeout(slowTimer);
       setIsLoading(false);
     }
   };
@@ -151,6 +191,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
     e.preventDefault();
     setErrorMsg("");
     setForgotSuccessMsg("");
+    setEmailSentStatus(null);
+    setFallbackResetCode(null);
 
     if (!email) {
       setErrorMsg("Por favor ingresa tu correo electrónico.");
@@ -158,31 +200,43 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
     }
 
     setIsLoading(true);
+    setLoadingHint("Enviando código...");
+    const slowTimer = setTimeout(() => {
+      setLoadingHint("Conectando con el servidor...");
+    }, 3500);
 
     try {
       const API_URL = getApiUrl();
 
-      const res = await fetch(`${API_URL}/api/auth/forgot-password`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: email.trim().toLowerCase() }),
-      });
+      const { ok, data } = await fetchJsonWithTimeout(
+        `${API_URL}/api/auth/forgot-password`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: email.trim().toLowerCase() }),
+        },
+        20000
+      );
 
-      const data = await res.json();
-
-      if (!res.ok) {
+      if (!ok) {
         throw new Error(data.error || "Ocurrió un error al procesar la solicitud.");
       }
 
+      const wasSent = Boolean(data.emailSent);
+      setEmailSentStatus(wasSent);
+      setFallbackResetCode(!wasSent && data.resetCode ? String(data.resetCode) : null);
       setForgotSuccessMsg(
         data.message ||
-          `Hemos enviado un código de 6 dígitos a ${email}. Por favor revisa tu bandeja de entrada o spam.`
+          (wasSent
+            ? `Hemos enviado un código de 6 dígitos a ${email}. Por favor revisa tu bandeja de entrada o spam.`
+            : "No se pudo enviar el correo desde el servidor, pero puedes usar el código generado en pantalla.")
       );
       setForgotStep("code");
     } catch (err: any) {
       console.error("Error al solicitar recuperación:", err);
       setErrorMsg(err.message || "No se pudo conectar con el servidor backend.");
     } finally {
+      clearTimeout(slowTimer);
       setIsLoading(false);
     }
   };
@@ -213,21 +267,25 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
     }
 
     setIsLoading(true);
+    setLoadingHint("Guardando nueva clave...");
 
     try {
       const API_URL = getApiUrl();
-      const res = await fetch(`${API_URL}/api/auth/reset-password`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          email: email.trim().toLowerCase(),
-          code: cleanCode,
-          newPassword,
-        }),
-      });
+      const { ok, data } = await fetchJsonWithTimeout(
+        `${API_URL}/api/auth/reset-password`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            email: email.trim().toLowerCase(),
+            code: cleanCode,
+            newPassword,
+          }),
+        },
+        15000
+      );
 
-      const data = await res.json();
-      if (!res.ok) {
+      if (!ok) {
         throw new Error(data.error || "No se pudo actualizar la contraseña.");
       }
 
@@ -240,6 +298,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
         setConfirmPassword("");
         setResetSuccess(false);
         setForgotSuccessMsg("");
+        setEmailSentStatus(null);
+        setFallbackResetCode(null);
         setErrorMsg("");
       }, 2500);
     } catch (err: any) {
@@ -386,9 +446,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
                   className="w-full h-12 rounded-full bg-primary text-on-primary font-label-lg text-label-lg shadow-md hover:bg-primary-container active:scale-98 transition-all flex items-center justify-center gap-2 cursor-pointer mt-2 disabled:opacity-60"
                 >
                   {isLoading ? (
-                    <span className="material-symbols-outlined animate-spin text-[20px]">
-                      progress_activity
-                    </span>
+                    <>
+                      <span className="material-symbols-outlined animate-spin text-[20px]">
+                        progress_activity
+                      </span>
+                      <span className="text-sm">{loadingHint}</span>
+                    </>
                   ) : (
                     <>
                       <span className="material-symbols-outlined text-[18px]">pin</span>
@@ -413,18 +476,62 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
               /* PASO 2: INGRESO DE CÓDIGO DE 6 DÍGITOS Y NUEVA CLAVE */
               <form onSubmit={handleResetWithCode} className="space-y-4">
                 {forgotSuccessMsg && (
-                  <div className="p-3.5 rounded-2xl bg-secondary-container/70 border border-secondary/30 text-on-secondary-container text-xs flex flex-col gap-1 shadow-2xs">
+                  <div
+                    className={`p-3.5 rounded-2xl text-xs flex flex-col gap-2 shadow-2xs border ${
+                      emailSentStatus === false
+                        ? "bg-amber-50 border-amber-300 text-amber-950"
+                        : "bg-secondary-container/70 border-secondary/30 text-on-secondary-container"
+                    }`}
+                  >
                     <div className="flex items-start gap-2">
-                      <span className="material-symbols-outlined text-[18px] text-primary shrink-0 mt-0.5">
-                        mark_email_read
+                      <span
+                        className={`material-symbols-outlined text-[18px] shrink-0 mt-0.5 ${
+                          emailSentStatus === false ? "text-amber-700" : "text-primary"
+                        }`}
+                      >
+                        {emailSentStatus === false ? "warning" : "mark_email_read"}
                       </span>
                       <div className="flex flex-col">
-                        <span className="font-bold text-primary">Código Enviado</span>
+                        <span
+                          className={`font-bold ${
+                            emailSentStatus === false ? "text-amber-900" : "text-primary"
+                          }`}
+                        >
+                          {emailSentStatus === false
+                            ? "No se pudo enviar el correo"
+                            : "Código Enviado"}
+                        </span>
                         <span className="text-[11px] leading-relaxed">
-                          Revisa tu correo <strong>{email}</strong> (bandeja de entrada o spam) e ingresa el código de 6 dígitos:
+                          {emailSentStatus === false ? (
+                            forgotSuccessMsg
+                          ) : (
+                            <>
+                              Revisa tu correo <strong>{email}</strong> (bandeja de entrada o spam) e ingresa el código de 6 dígitos:
+                            </>
+                          )}
                         </span>
                       </div>
                     </div>
+
+                    {emailSentStatus === false && fallbackResetCode && (
+                      <div className="mt-1 p-2.5 rounded-xl bg-white/90 border border-amber-300 flex items-center justify-between gap-2">
+                        <div className="flex flex-col">
+                          <span className="text-[10px] uppercase tracking-wider text-amber-800 font-semibold">
+                            Código generado (válido 15 min)
+                          </span>
+                          <span className="font-mono text-lg font-extrabold tracking-[0.25em] text-primary">
+                            {fallbackResetCode}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setResetCode(fallbackResetCode)}
+                          className="px-3 py-1.5 rounded-lg bg-primary text-white text-[11px] font-bold hover:bg-primary-container transition-colors cursor-pointer shrink-0"
+                        >
+                          Usar código
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -702,9 +809,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
             className="w-full h-12 rounded-full bg-primary text-on-primary font-label-lg text-label-lg shadow-md hover:bg-primary-container active:scale-98 transition-all flex items-center justify-center gap-2 cursor-pointer mt-2 disabled:opacity-60"
           >
             {isLoading ? (
-              <span className="material-symbols-outlined animate-spin text-[20px]">
-                progress_activity
-              </span>
+              <>
+                <span className="material-symbols-outlined animate-spin text-[20px]">
+                  progress_activity
+                </span>
+                <span className="text-sm">{loadingHint}</span>
+              </>
             ) : (
               <>
                 <span className="material-symbols-outlined text-[20px]">

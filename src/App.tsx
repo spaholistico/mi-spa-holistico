@@ -44,7 +44,7 @@ export default function App() {
         if (hashToken) return hashToken;
       }
 
-      const match = window.location.href.match(/[?&](?:reset_token|token)=([a-f0-9]{32,64})/i);
+      const match = window.location.href.match(/[?&](?:reset_token|token)=([a-zA-Z0-9]{6,64})/i);
       return match ? match[1] : null;
     } catch {
       return null;

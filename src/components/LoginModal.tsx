@@ -37,7 +37,10 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   const [successMsg, setSuccessMsg] = useState("");
   const [forgotEmail, setForgotEmail] = useState("");
   const [forgotSuccess, setForgotSuccess] = useState("");
+  const [emailSentStatus, setEmailSentStatus] = useState<boolean | null>(null);
+  const [fallbackResetCode, setFallbackResetCode] = useState<string | null>(null);
   const [isForgotLoading, setIsForgotLoading] = useState(false);
+  const [isAuthLoading, setIsAuthLoading] = useState(false);
   const [forgotStep, setForgotStep] = useState<"email" | "code">("email");
   const [resetCode, setResetCode] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -68,8 +71,8 @@ export const LoginModal: React.FC<LoginModalProps> = ({
       return;
     }
 
-    if (password.length < 6) {
-      setErrorMsg("La contraseña debe tener al menos 6 caracteres.");
+    if (password.length < 4) {
+      setErrorMsg("La contraseña debe tener al menos 4 caracteres.");
       return;
     }
 
@@ -77,6 +80,10 @@ export const LoginModal: React.FC<LoginModalProps> = ({
       setErrorMsg("Por favor ingresa tu nombre y apellido.");
       return;
     }
+
+    setIsAuthLoading(true);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
 
     try {
       const API_URL = getApiUrl();
@@ -102,11 +109,18 @@ export const LoginModal: React.FC<LoginModalProps> = ({
           "Content-Type": "application/json",
         },
         body: JSON.stringify(bodyData),
+        signal: controller.signal,
       });
 
-      const data = await response.json();
+      const rawText = await response.text();
+      let data: any = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        data = { error: "El servidor está iniciando. Intenta de nuevo en unos segundos." };
+      }
 
-      if (data.status === "success") {
+      if (response.ok && data.status === "success") {
         const u = data.usuario || data.user || {};
         // Estructura de sesión real obtenida de PostgreSQL
         const session: UserSession = {
@@ -129,11 +143,18 @@ export const LoginModal: React.FC<LoginModalProps> = ({
           onClose();
         }, 700);
       } else {
-        setErrorMsg(data.message || "Credenciales inválidas.");
+        setErrorMsg(data.error || data.message || "Correo o contraseña incorrectos.");
       }
-    } catch (error) {
+    } catch (error: any) {
       console.error("Error al conectar con la API de usuarios:", error);
-      setErrorMsg("No se pudo conectar con el servidor. Verifica que Node.js esté corriendo.");
+      if (error?.name === "AbortError") {
+        setErrorMsg("El servidor tardó demasiado en responder. Intenta de nuevo.");
+      } else {
+        setErrorMsg("No se pudo conectar con el servidor. Verifica tu conexión.");
+      }
+    } finally {
+      clearTimeout(timer);
+      setIsAuthLoading(false);
     }
   };
 
@@ -141,6 +162,8 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     e.preventDefault();
     setErrorMsg("");
     setForgotSuccess("");
+    setEmailSentStatus(null);
+    setFallbackResetCode(null);
 
     if (!forgotEmail) {
       setErrorMsg("Por favor ingresa tu correo electrónico.");
@@ -148,6 +171,8 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     }
 
     setIsForgotLoading(true);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20000);
 
     try {
       const API_URL = getApiUrl();
@@ -156,21 +181,39 @@ export const LoginModal: React.FC<LoginModalProps> = ({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email: forgotEmail.trim().toLowerCase() }),
+        signal: controller.signal,
       });
 
-      const data = await res.json();
+      const rawText = await res.text();
+      let data: any = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        data = { error: "El servidor está iniciando. Intenta de nuevo en unos segundos." };
+      }
+
       if (!res.ok) {
         throw new Error(data.error || "Error al procesar la solicitud.");
       }
 
+      const wasSent = Boolean(data.emailSent);
+      setEmailSentStatus(wasSent);
+      setFallbackResetCode(!wasSent && data.resetCode ? String(data.resetCode) : null);
       setForgotSuccess(
         data.message ||
-          `Hemos enviado un código de 6 dígitos a ${forgotEmail}. Por favor revisa tu bandeja de entrada o spam.`
+          (wasSent
+            ? `Hemos enviado un código de 6 dígitos a ${forgotEmail}. Por favor revisa tu bandeja de entrada o spam.`
+            : "No se pudo enviar el correo desde el servidor, pero puedes usar el código generado en pantalla.")
       );
       setForgotStep("code");
     } catch (err: any) {
-      setErrorMsg(err.message || "Error al conectar con el servidor backend.");
+      if (err?.name === "AbortError") {
+        setErrorMsg("El servidor tardó demasiado en responder. Intenta de nuevo.");
+      } else {
+        setErrorMsg(err.message || "Error al conectar con el servidor backend.");
+      }
     } finally {
+      clearTimeout(timer);
       setIsForgotLoading(false);
     }
   };
@@ -492,18 +535,62 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                   /* PASO 2: INGRESO DE CÓDIGO DE 6 DÍGITOS Y NUEVA CLAVE */
                   <form onSubmit={handleResetWithCode} className="space-y-4">
                     {forgotSuccess && (
-                      <div className="p-3.5 rounded-2xl bg-secondary-container/70 border border-secondary/30 text-on-secondary-container text-xs flex flex-col gap-1 shadow-2xs">
+                      <div
+                        className={`p-3.5 rounded-2xl text-xs flex flex-col gap-2 shadow-2xs border ${
+                          emailSentStatus === false
+                            ? "bg-amber-50 border-amber-300 text-amber-950"
+                            : "bg-secondary-container/70 border-secondary/30 text-on-secondary-container"
+                        }`}
+                      >
                         <div className="flex items-start gap-2">
-                          <span className="material-symbols-outlined text-[18px] text-primary shrink-0 mt-0.5">
-                            mark_email_read
+                          <span
+                            className={`material-symbols-outlined text-[18px] shrink-0 mt-0.5 ${
+                              emailSentStatus === false ? "text-amber-700" : "text-primary"
+                            }`}
+                          >
+                            {emailSentStatus === false ? "warning" : "mark_email_read"}
                           </span>
                           <div className="flex flex-col">
-                            <span className="font-bold text-primary">Código Enviado</span>
+                            <span
+                              className={`font-bold ${
+                                emailSentStatus === false ? "text-amber-900" : "text-primary"
+                              }`}
+                            >
+                              {emailSentStatus === false
+                                ? "No se pudo enviar el correo"
+                                : "Código Enviado"}
+                            </span>
                             <span className="text-[11px] leading-relaxed">
-                              Revisa tu correo <strong>{forgotEmail}</strong> (bandeja de entrada o spam) e ingresa el código de 6 dígitos:
+                              {emailSentStatus === false ? (
+                                forgotSuccess
+                              ) : (
+                                <>
+                                  Revisa tu correo <strong>{forgotEmail}</strong> (bandeja de entrada o spam) e ingresa el código de 6 dígitos:
+                                </>
+                              )}
                             </span>
                           </div>
                         </div>
+
+                        {emailSentStatus === false && fallbackResetCode && (
+                          <div className="mt-1 p-2.5 rounded-xl bg-white/90 border border-amber-300 flex items-center justify-between gap-2">
+                            <div className="flex flex-col">
+                              <span className="text-[10px] uppercase tracking-wider text-amber-800 font-semibold">
+                                Código generado (válido 15 min)
+                              </span>
+                              <span className="font-mono text-lg font-extrabold tracking-[0.25em] text-primary">
+                                {fallbackResetCode}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setResetCode(fallbackResetCode)}
+                              className="px-3 py-1.5 rounded-lg bg-primary text-white text-[11px] font-bold hover:bg-primary-container transition-colors cursor-pointer shrink-0"
+                            >
+                              Usar código
+                            </button>
+                          </div>
+                        )}
                       </div>
                     )}
 
@@ -776,12 +863,24 @@ export const LoginModal: React.FC<LoginModalProps> = ({
 
               <button
                 type="submit"
-                className="w-full h-12 rounded-full bg-primary text-on-primary font-label-lg text-label-lg shadow-md hover:bg-primary-container active:scale-98 transition-all flex items-center justify-center gap-2 cursor-pointer mt-2"
+                disabled={isAuthLoading}
+                className="w-full h-12 rounded-full bg-primary text-on-primary font-label-lg text-label-lg shadow-md hover:bg-primary-container active:scale-98 transition-all flex items-center justify-center gap-2 cursor-pointer mt-2 disabled:opacity-60"
               >
-                <span className="material-symbols-outlined text-[20px]">
-                  {mode === "login" ? "login" : "how_to_reg"}
-                </span>
-                <span>{mode === "login" ? "Entrar a mi Cuenta" : "Completar Registro"}</span>
+                {isAuthLoading ? (
+                  <>
+                    <span className="material-symbols-outlined animate-spin text-[20px]">
+                      progress_activity
+                    </span>
+                    <span>Verificando...</span>
+                  </>
+                ) : (
+                  <>
+                    <span className="material-symbols-outlined text-[20px]">
+                      {mode === "login" ? "login" : "how_to_reg"}
+                    </span>
+                    <span>{mode === "login" ? "Entrar a mi Cuenta" : "Completar Registro"}</span>
+                  </>
+                )}
               </button>
             </form>
             )}

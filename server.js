@@ -164,15 +164,18 @@ app.get('/api/usuarios', async (req, res) => {
 // SISTEMA DE RECUPERACIÓN DE CONTRASEÑA (PASSWORD RESET TOKEN)
 // ==============================================================================
 
-// Helper para configurar el transporte SMTP/Gmail con timeouts cortos (evita bloqueos largos)
-const createMailTransporter = () => {
+// Helper para configurar el transporte SMTP/Gmail con IPv4 forzado y timeouts cortos
+const createMailTransporter = (useStartTls = false) => {
   // Opción 1: Gmail directo (EMAIL_USER y EMAIL_PASS contraseña de aplicación de 16 letras)
   if (process.env.EMAIL_USER && process.env.EMAIL_PASS) {
     return nodemailer.createTransport({
-      service: 'gmail',
-      connectionTimeout: 8000,
-      greetingTimeout: 8000,
-      socketTimeout: 10000,
+      host: 'smtp.gmail.com',
+      port: useStartTls ? 587 : 465,
+      secure: !useStartTls,
+      family: 4,
+      connectionTimeout: 10000,
+      greetingTimeout: 10000,
+      socketTimeout: 12000,
       auth: {
         user: process.env.EMAIL_USER.trim(),
         pass: process.env.EMAIL_PASS.replace(/\s+/g, ''),
@@ -186,9 +189,10 @@ const createMailTransporter = () => {
       host: process.env.SMTP_HOST.trim(),
       port: Number(process.env.SMTP_PORT) || 587,
       secure: Number(process.env.SMTP_PORT) === 465,
-      connectionTimeout: 8000,
-      greetingTimeout: 8000,
-      socketTimeout: 10000,
+      family: 4,
+      connectionTimeout: 10000,
+      greetingTimeout: 10000,
+      socketTimeout: 12000,
       auth: {
         user: process.env.SMTP_USER.trim(),
         pass: process.env.SMTP_PASS,
@@ -270,8 +274,8 @@ async function sendRecoveryEmail({ to, subject, text, html }) {
     }
   }
 
-  // Prioridad 3: Nodemailer (Gmail / SMTP) con timeout estricto de 10s
-  const transporter = createMailTransporter();
+  // Prioridad 3: Nodemailer (Gmail IPv4 puerto 465, con reintento automático en puerto 587)
+  const transporter = createMailTransporter(false);
   if (!transporter) {
     console.warn('⚠️ AVISO: No hay credenciales de envío configuradas (RESEND_API_KEY, BREVO_API_KEY o EMAIL_USER/EMAIL_PASS).');
     return { emailSent: false, emailError: 'Sin credenciales de correo configuradas en el servidor' };
@@ -288,8 +292,28 @@ async function sendRecoveryEmail({ to, subject, text, html }) {
     console.log(`✉️ Correo con código de 6 dígitos enviado satisfactoriamente a: ${to}`);
     return { emailSent: true, emailError: null };
   } catch (mailErr) {
-    console.error('❌ Error al enviar correo con nodemailer:', mailErr.message);
-    return { emailSent: false, emailError: mailErr.message };
+    console.error('❌ Error al enviar correo (puerto 465):', mailErr.code || '', mailErr.message);
+
+    // Si es Gmail y falló puerto 465 por red/timeout, reintentar con STARTTLS puerto 587
+    if (process.env.EMAIL_USER && process.env.EMAIL_PASS) {
+      try {
+        const fallbackTransporter = createMailTransporter(true);
+        await fallbackTransporter.sendMail({
+          from: `"Mi Spa Holístico" <${fromEmail}>`,
+          to,
+          subject,
+          text,
+          html,
+        });
+        console.log(`✉️ Correo enviado satisfactoriamente por puerto 587 a: ${to}`);
+        return { emailSent: true, emailError: null };
+      } catch (retryErr) {
+        console.error('❌ Error al reintentar correo (puerto 587):', retryErr.code || '', retryErr.message);
+        return { emailSent: false, emailError: `${retryErr.code || 'SMTP'}: ${retryErr.message}` };
+      }
+    }
+
+    return { emailSent: false, emailError: `${mailErr.code || 'SMTP'}: ${mailErr.message}` };
   }
 }
 
@@ -384,16 +408,17 @@ app.post('/api/auth/forgot-password', async (req, res) => {
       `,
     });
 
+    if (!emailSent) {
+      return res.status(502).json({
+        error: `No se pudo enviar el correo de recuperación (${emailError || 'error del servidor de correo'}). Verifica la configuración de correo en el servidor.`,
+      });
+    }
+
     res.json({
       status: 'success',
-      message: emailSent
-        ? `Hemos enviado un código de 6 dígitos a ${usuario.email}. Ingrésalo a continuación para crear tu nueva contraseña.`
-        : `Se generó tu código de verificación, pero el servidor de correo no pudo enviarlo (${emailError || 'sin credenciales'}). Puedes usar el código que aparece abajo para continuar.`,
-      emailSent,
-      emailError,
+      message: `Hemos enviado un código de 6 dígitos a ${usuario.email}. Ingrésalo a continuación para crear tu nueva contraseña.`,
+      emailSent: true,
       email: usuario.email,
-      resetCode,
-      resetUrl
     });
 
   } catch (error) {

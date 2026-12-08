@@ -43,8 +43,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
   const [rememberMe, setRememberMe] = useState(true);
   const [errorMsg, setErrorMsg] = useState("");
   const [forgotSuccessMsg, setForgotSuccessMsg] = useState("");
-  const [emailSentStatus, setEmailSentStatus] = useState<boolean | null>(null);
-  const [fallbackResetCode, setFallbackResetCode] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [loadingHint, setLoadingHint] = useState("Verificando...");
   const [forgotStep, setForgotStep] = useState<"email" | "code">("email");
@@ -191,8 +189,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
     e.preventDefault();
     setErrorMsg("");
     setForgotSuccessMsg("");
-    setEmailSentStatus(null);
-    setFallbackResetCode(null);
 
     if (!email) {
       setErrorMsg("Por favor ingresa tu correo electrónico.");
@@ -215,21 +211,16 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ email: email.trim().toLowerCase() }),
         },
-        20000
+        25000
       );
 
       if (!ok) {
-        throw new Error(data.error || "Ocurrió un error al procesar la solicitud.");
+        throw new Error(data.error || "No se pudo enviar el correo con el código.");
       }
 
-      const wasSent = Boolean(data.emailSent);
-      setEmailSentStatus(wasSent);
-      setFallbackResetCode(!wasSent && data.resetCode ? String(data.resetCode) : null);
       setForgotSuccessMsg(
         data.message ||
-          (wasSent
-            ? `Hemos enviado un código de 6 dígitos a ${email}. Por favor revisa tu bandeja de entrada o spam.`
-            : "No se pudo enviar el correo desde el servidor, pero puedes usar el código generado en pantalla.")
+          `Hemos enviado un código de 6 dígitos a ${email}. Por favor revisa tu bandeja de entrada o spam.`
       );
       setForgotStep("code");
     } catch (err: any) {
@@ -298,8 +289,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
         setConfirmPassword("");
         setResetSuccess(false);
         setForgotSuccessMsg("");
-        setEmailSentStatus(null);
-        setFallbackResetCode(null);
         setErrorMsg("");
       }, 2500);
     } catch (err: any) {
@@ -476,62 +465,18 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
               /* PASO 2: INGRESO DE CÓDIGO DE 6 DÍGITOS Y NUEVA CLAVE */
               <form onSubmit={handleResetWithCode} className="space-y-4">
                 {forgotSuccessMsg && (
-                  <div
-                    className={`p-3.5 rounded-2xl text-xs flex flex-col gap-2 shadow-2xs border ${
-                      emailSentStatus === false
-                        ? "bg-amber-50 border-amber-300 text-amber-950"
-                        : "bg-secondary-container/70 border-secondary/30 text-on-secondary-container"
-                    }`}
-                  >
+                  <div className="p-3.5 rounded-2xl bg-secondary-container/70 border border-secondary/30 text-on-secondary-container text-xs flex flex-col gap-1 shadow-2xs">
                     <div className="flex items-start gap-2">
-                      <span
-                        className={`material-symbols-outlined text-[18px] shrink-0 mt-0.5 ${
-                          emailSentStatus === false ? "text-amber-700" : "text-primary"
-                        }`}
-                      >
-                        {emailSentStatus === false ? "warning" : "mark_email_read"}
+                      <span className="material-symbols-outlined text-[18px] text-primary shrink-0 mt-0.5">
+                        mark_email_read
                       </span>
                       <div className="flex flex-col">
-                        <span
-                          className={`font-bold ${
-                            emailSentStatus === false ? "text-amber-900" : "text-primary"
-                          }`}
-                        >
-                          {emailSentStatus === false
-                            ? "No se pudo enviar el correo"
-                            : "Código Enviado"}
-                        </span>
+                        <span className="font-bold text-primary">Código Enviado</span>
                         <span className="text-[11px] leading-relaxed">
-                          {emailSentStatus === false ? (
-                            forgotSuccessMsg
-                          ) : (
-                            <>
-                              Revisa tu correo <strong>{email}</strong> (bandeja de entrada o spam) e ingresa el código de 6 dígitos:
-                            </>
-                          )}
+                          Revisa tu correo <strong>{email}</strong> (bandeja de entrada o spam) e ingresa el código de 6 dígitos:
                         </span>
                       </div>
                     </div>
-
-                    {emailSentStatus === false && fallbackResetCode && (
-                      <div className="mt-1 p-2.5 rounded-xl bg-white/90 border border-amber-300 flex items-center justify-between gap-2">
-                        <div className="flex flex-col">
-                          <span className="text-[10px] uppercase tracking-wider text-amber-800 font-semibold">
-                            Código generado (válido 15 min)
-                          </span>
-                          <span className="font-mono text-lg font-extrabold tracking-[0.25em] text-primary">
-                            {fallbackResetCode}
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setResetCode(fallbackResetCode)}
-                          className="px-3 py-1.5 rounded-lg bg-primary text-white text-[11px] font-bold hover:bg-primary-container transition-colors cursor-pointer shrink-0"
-                        >
-                          Usar código
-                        </button>
-                      </div>
-                    )}
                   </div>
                 )}
 

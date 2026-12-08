@@ -12,6 +12,42 @@ interface BookingWizardProps {
   treatments?: Treatment[];
 }
 
+const TIME_SLOTS = [
+  "09:00 AM",
+  "11:00 AM",
+  "02:00 PM",
+  "04:00 PM",
+  "05:30 PM",
+];
+
+function getLocalDateStr(date: Date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function parseSlotTo24h(slotStr: string): { hours: number; minutes: number } | null {
+  const match = slotStr.trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+  if (!match) return null;
+  let hours = parseInt(match[1], 10);
+  const minutes = parseInt(match[2], 10);
+  const period = match[3].toUpperCase();
+  if (period === "PM" && hours !== 12) hours += 12;
+  if (period === "AM" && hours === 12) hours = 0;
+  return { hours, minutes };
+}
+
+function isSlotInPast(dateStr: string, slotStr: string, now: Date = new Date()): boolean {
+  if (!dateStr) return true;
+  const parts = dateStr.split("-").map((n) => parseInt(n, 10));
+  if (parts.length !== 3 || parts.some(isNaN)) return false;
+  const parsedTime = parseSlotTo24h(slotStr);
+  if (!parsedTime) return false;
+  const slotDate = new Date(parts[0], parts[1] - 1, parts[2], parsedTime.hours, parsedTime.minutes, 0, 0);
+  return slotDate.getTime() <= now.getTime();
+}
+
 export const BookingWizard: React.FC<BookingWizardProps> = ({
   selectedTreatment,
   onTreatmentChange,
@@ -20,21 +56,26 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
 }) => {
   const availableTreatments = treatments && treatments.length > 0 ? treatments : ALL_TREATMENTS;
   const [currentStep, setCurrentStep] = useState<number>(1);
-  const todayStr = new Date().toISOString().split("T")[0];
-  const [selectedDate, setSelectedDate] = useState<string>(todayStr);
+  const [now, setNow] = useState<Date>(() => new Date());
+  const todayStr = getLocalDateStr(now);
+  const [selectedDate, setSelectedDate] = useState<string>(() => getLocalDateStr(new Date()));
   const [selectedTimeSlot, setSelectedTimeSlot] = useState<string>("09:00 AM");
 
-  const timeSlots = [
-    "09:00 AM",
-    "11:00 AM",
-    "02:00 PM",
-    "04:00 PM",
-    "05:30 PM",
-  ];
+  const timeSlots = TIME_SLOTS;
+
+  // Actualizar reloj cada 30 segundos para bloquear horarios que acaban de pasar
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 30000);
+    return () => clearInterval(timer);
+  }, []);
 
   // Horarios bloqueados / reservados (sincronizado con PostgreSQL + local)
   const [blockedSlots, setBlockedSlots] = useState<string[]>(() => getBlockedSlots(todayStr));
   const [loadingSlots, setLoadingSlots] = useState<boolean>(false);
+
+  const isSlotUnavailable = (slot: string): boolean => {
+    return blockedSlots.includes(slot) || isSlotInPast(selectedDate, slot, now);
+  };
 
   const fetchBlockedSlotsForDate = async (dateStr: string) => {
     const localBlocked = getBlockedSlots(dateStr);
@@ -74,16 +115,13 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
     };
   }, [selectedDate]);
 
-  // Si el horario seleccionado actualmente quedó bloqueado, seleccionar automáticamente el primer horario libre
+  // Si el horario seleccionado quedó reservado o ya pasó, seleccionar automáticamente el primer horario libre
   useEffect(() => {
-    if (blockedSlots.includes(selectedTimeSlot)) {
-      const firstFree = timeSlots.find((s) => !blockedSlots.includes(s));
+    if (!selectedTimeSlot || isSlotUnavailable(selectedTimeSlot)) {
+      const firstFree = timeSlots.find((s) => !isSlotUnavailable(s));
       setSelectedTimeSlot(firstFree || "");
-    } else if (!selectedTimeSlot) {
-      const firstFree = timeSlots.find((s) => !blockedSlots.includes(s));
-      if (firstFree) setSelectedTimeSlot(firstFree);
     }
-  }, [blockedSlots, selectedTimeSlot]);
+  }, [blockedSlots, selectedDate, now, selectedTimeSlot]);
 
   // Form State
   const [clientName, setClientName] = useState<string>(currentUser?.name || "");
@@ -223,6 +261,13 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
+    // Validación final: no permitir agendar fechas ni horarios que ya pasaron o están reservados
+    if (!selectedDate || !selectedTimeSlot || isSlotInPast(selectedDate, selectedTimeSlot, new Date())) {
+      alert("La fecha u horario seleccionado ya pasó. Por favor elige un horario disponible.");
+      setCurrentStep(2);
+      return;
+    }
+
     let finalReceiptUrl = uploadedReceiptUrl;
     if (!finalReceiptUrl && receiptFile) {
       finalReceiptUrl = await uploadReceiptFile(receiptFile);
@@ -276,6 +321,12 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
         if (json?.data?.id) {
           backendCitaId = `db-${json.data.id}`;
         }
+      } else if (res.status === 400 || res.status === 409) {
+        const errJson = await res.json().catch(() => ({}));
+        alert(errJson.error || "Este horario ya no está disponible. Por favor selecciona otro.");
+        fetchBlockedSlotsForDate(selectedDate);
+        setCurrentStep(2);
+        return;
       }
     } catch (error) {
       console.warn('Backend no disponible, cita guardada localmente con éxito:', error);
@@ -478,8 +529,16 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                 className="w-full h-12 px-space-md rounded-xl bg-surface-container-low text-on-surface font-body-md text-body-md mb-space-md focus:outline-none focus:ring-2 focus:ring-primary shadow-sm"
                 id="booking-date"
                 type="date"
+                min={todayStr}
                 value={selectedDate}
-                onChange={(e) => setSelectedDate(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val && val < todayStr) {
+                    setSelectedDate(todayStr);
+                  } else {
+                    setSelectedDate(val);
+                  }
+                }}
               />
 
               <label className="font-label-sm text-label-sm text-on-surface-variant uppercase tracking-wider mb-space-xs">
@@ -487,28 +546,42 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
               </label>
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 mb-space-md" id="slots-container">
                 {timeSlots.map((slot) => {
-                  const isBlocked = blockedSlots.includes(slot);
-                  const isSelected = selectedTimeSlot === slot && !isBlocked;
+                  const isBooked = blockedSlots.includes(slot);
+                  const isPast = !isBooked && isSlotInPast(selectedDate, slot, now);
+                  const isUnavailable = isBooked || isPast;
+                  const isSelected = selectedTimeSlot === slot && !isUnavailable;
                   return (
                     <button
                       key={slot}
-                      disabled={isBlocked}
+                      disabled={isUnavailable}
                       className={`time-slot-btn min-h-12 py-1.5 px-2 rounded-xl font-label-md text-xs sm:text-sm font-semibold transition-all relative flex flex-col items-center justify-center ${
-                        isBlocked
+                        isUnavailable
                           ? "bg-surface-container/60 text-on-surface-variant/40 border border-outline-variant/30 cursor-not-allowed opacity-60"
                           : isSelected
                           ? "bg-primary text-on-primary shadow-xs cursor-pointer"
                           : "bg-surface-container-low text-on-surface hover:bg-surface-variant cursor-pointer"
                       }`}
-                      onClick={() => !isBlocked && setSelectedTimeSlot(slot)}
+                      onClick={() => !isUnavailable && setSelectedTimeSlot(slot)}
                       type="button"
-                      title={isBlocked ? "Horario ya reservado y confirmado en agenda" : slot}
+                      title={
+                        isBooked
+                          ? "Horario ya reservado en la agenda"
+                          : isPast
+                          ? "Este horario ya pasó"
+                          : slot
+                      }
                     >
-                      <span className={isBlocked ? "line-through opacity-75" : ""}>{slot}</span>
-                      {isBlocked && (
+                      <span className={isUnavailable ? "line-through opacity-75" : ""}>{slot}</span>
+                      {isBooked && (
                         <span className="text-[10px] font-bold text-error flex items-center gap-0.5 mt-0.5">
                           <span className="material-symbols-outlined text-[12px]">lock</span>
                           <span>Reservado</span>
+                        </span>
+                      )}
+                      {isPast && (
+                        <span className="text-[10px] font-semibold text-on-surface-variant flex items-center gap-0.5 mt-0.5">
+                          <span className="material-symbols-outlined text-[12px]">history</span>
+                          <span>Pasado</span>
                         </span>
                       )}
                     </button>
@@ -523,16 +596,44 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                 </p>
               )}
 
-              {blockedSlots.length > 0 && (
-                <div className="p-2.5 rounded-xl bg-secondary-container/50 text-on-secondary-container flex items-center gap-2 mb-space-md text-xs border border-secondary-container/80">
-                  <span className="material-symbols-outlined text-[18px] text-secondary shrink-0">event_busy</span>
-                  <span>
-                    {blockedSlots.length >= timeSlots.length
-                      ? "Todos los horarios de esta fecha ya están reservados. Por favor selecciona otro día."
-                      : "Los horarios con candado ya están reservados en la agenda y no están disponibles."}
-                  </span>
-                </div>
-              )}
+              {(() => {
+                const unavailableCount = timeSlots.filter((s) => isSlotUnavailable(s)).length;
+                const hasPast = timeSlots.some((s) => isSlotInPast(selectedDate, s, now));
+                const allUnavailable = unavailableCount >= timeSlots.length;
+                if (unavailableCount === 0) return null;
+
+                const handleSelectTomorrow = () => {
+                  const tomorrow = new Date(now);
+                  tomorrow.setDate(tomorrow.getDate() + 1);
+                  setSelectedDate(getLocalDateStr(tomorrow));
+                };
+
+                return (
+                  <div className="p-2.5 rounded-xl bg-secondary-container/50 text-on-secondary-container flex flex-wrap items-center justify-between gap-2 mb-space-md text-xs border border-secondary-container/80">
+                    <div className="flex items-center gap-2">
+                      <span className="material-symbols-outlined text-[18px] text-secondary shrink-0">event_busy</span>
+                      <span>
+                        {allUnavailable
+                          ? "No quedan horarios disponibles para esta fecha. Por favor selecciona otro día."
+                          : hasPast && blockedSlots.length > 0
+                          ? "Los horarios pasados o con candado ya no están disponibles."
+                          : hasPast
+                          ? "Los horarios que ya pasaron aparecen deshabilitados."
+                          : "Los horarios con candado ya están reservados en la agenda y no están disponibles."}
+                      </span>
+                    </div>
+                    {allUnavailable && selectedDate === todayStr && (
+                      <button
+                        type="button"
+                        onClick={handleSelectTomorrow}
+                        className="px-3 py-1 rounded-lg bg-primary text-on-primary font-semibold text-xs hover:bg-primary-container transition-colors cursor-pointer shrink-0"
+                      >
+                        Ver mañana
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div className="flex gap-space-xs">
                 <button
@@ -543,14 +644,14 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                   Atrás
                 </button>
                 <button
-                  disabled={!selectedTimeSlot || blockedSlots.includes(selectedTimeSlot)}
+                  disabled={!selectedTimeSlot || isSlotUnavailable(selectedTimeSlot)}
                   className={`flex-1 h-12 rounded-full font-label-lg text-label-lg flex items-center justify-center gap-space-xs shadow-sm transition-all ${
-                    !selectedTimeSlot || blockedSlots.includes(selectedTimeSlot)
+                    !selectedTimeSlot || isSlotUnavailable(selectedTimeSlot)
                       ? "bg-surface-container-highest text-on-surface-variant/60 cursor-not-allowed"
                       : "bg-primary text-on-primary hover:bg-primary-container active:scale-[0.99] cursor-pointer"
                   }`}
                   onClick={() => {
-                    if (selectedTimeSlot && !blockedSlots.includes(selectedTimeSlot)) {
+                    if (selectedTimeSlot && !isSlotUnavailable(selectedTimeSlot)) {
                       setCurrentStep(3);
                     }
                   }}

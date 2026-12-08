@@ -805,6 +805,35 @@ app.get('/api/citas', async (req, res) => {
   }
 });
 
+// Validar si una fecha y hora ya pasaron tomando como referencia la hora oficial de Venezuela (UTC-4)
+function isCitaInPastVenezuela(fechaCita, horaCita) {
+  if (!fechaCita || !horaCita) return false;
+  const dateParts = String(fechaCita).split('T')[0].split('-').map((n) => parseInt(n, 10));
+  if (dateParts.length !== 3 || dateParts.some(isNaN)) return false;
+
+  const horaStr = String(horaCita).trim().toUpperCase();
+  let hours = 0;
+  let minutes = 0;
+
+  const ampmMatch = horaStr.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/);
+  if (ampmMatch) {
+    hours = parseInt(ampmMatch[1], 10);
+    minutes = parseInt(ampmMatch[2], 10);
+    if (ampmMatch[3] === 'PM' && hours !== 12) hours += 12;
+    if (ampmMatch[3] === 'AM' && hours === 12) hours = 0;
+  } else {
+    const h24Match = horaStr.match(/^(\d{1,2}):(\d{2})/);
+    if (!h24Match) return false;
+    hours = parseInt(h24Match[1], 10);
+    minutes = parseInt(h24Match[2], 10);
+  }
+
+  // Hora solicitada representada como timestamp UTC-equivalente para comparar contra Venezuela (UTC-4)
+  const requestedMs = Date.UTC(dateParts[0], dateParts[1] - 1, dateParts[2], hours, minutes, 0, 0);
+  const venezuelaNowMs = Date.now() - 4 * 60 * 60 * 1000;
+  return requestedMs <= venezuelaNowMs;
+}
+
 // Registrar nueva cita desde el asistente frontend
 app.post('/api/citas', async (req, res) => {
   const {
@@ -824,6 +853,30 @@ app.post('/api/citas', async (req, res) => {
   } = req.body;
 
   try {
+    // 0. Validar que la fecha y horario no hayan pasado ya (hora Venezuela UTC-4)
+    if (isCitaInPastVenezuela(fecha_cita, hora_cita)) {
+      return res.status(400).json({
+        error: 'No se puede agendar en una fecha u horario que ya pasó. Por favor selecciona otro horario.',
+      });
+    }
+
+    // 0.5 Validar que el horario no esté ya reservado en esa fecha
+    const existingSlot = await pool.query(
+      `SELECT id, hora_cita FROM citas
+       WHERE fecha_cita = $1
+         AND COALESCE(estado, 'pendiente') <> 'cancelada'`,
+      [fecha_cita]
+    );
+    const requestedSlot12h = formatTimeSlot12h(hora_cita);
+    const alreadyBooked = existingSlot.rows.some(
+      (r) => formatTimeSlot12h(r.hora_cita) === requestedSlot12h
+    );
+    if (alreadyBooked) {
+      return res.status(409).json({
+        error: 'Este horario ya está reservado para esa fecha. Por favor selecciona otro horario disponible.',
+      });
+    }
+
     // 1. Resolver usuario_id real
     let resolvedUserId = null;
     if (usuario_id && !isNaN(parseInt(usuario_id, 10)) && parseInt(usuario_id, 10) > 0) {

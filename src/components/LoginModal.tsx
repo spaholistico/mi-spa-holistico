@@ -37,7 +37,6 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   const [successMsg, setSuccessMsg] = useState("");
   const [forgotEmail, setForgotEmail] = useState("");
   const [forgotSuccess, setForgotSuccess] = useState("");
-  const [directResetUrl, setDirectResetUrl] = useState<string | null>(null);
   const [isForgotLoading, setIsForgotLoading] = useState(false);
   const [forgotStep, setForgotStep] = useState<"email" | "code">("email");
   const [resetCode, setResetCode] = useState("");
@@ -142,7 +141,6 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     e.preventDefault();
     setErrorMsg("");
     setForgotSuccess("");
-    setDirectResetUrl(null);
 
     if (!forgotEmail) {
       setErrorMsg("Por favor ingresa tu correo electrónico.");
@@ -169,9 +167,6 @@ export const LoginModal: React.FC<LoginModalProps> = ({
         data.message ||
           `Hemos enviado un código de 6 dígitos a ${forgotEmail}. Por favor revisa tu bandeja de entrada o spam.`
       );
-      if (data.resetUrl) {
-        setDirectResetUrl(data.resetUrl);
-      }
       setForgotStep("code");
     } catch (err: any) {
       setErrorMsg(err.message || "Error al conectar con el servidor backend.");

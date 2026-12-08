@@ -28,7 +28,7 @@ export function getPushPermissionStatus(): PushStatus {
   return Notification.permission as PushStatus;
 }
 
-export async function registerServiceWorker(): Promise<ServiceWorkerRegistration | null> {
+async function registerServiceWorker(): Promise<ServiceWorkerRegistration | null> {
   if (!("serviceWorker" in navigator)) return null;
   try {
     const registration = await navigator.serviceWorker.register("/sw.js", {

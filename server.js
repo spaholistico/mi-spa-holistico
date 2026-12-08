@@ -6,8 +6,6 @@ import nodemailer from 'nodemailer';
 import { createRequire } from 'module';
 import pool from './db.js';
 import dotenv from 'dotenv';
-import fs from 'fs';
-import path from 'path';
 
 const require = createRequire(import.meta.url);
 const webpush = require('web-push');
@@ -60,13 +58,6 @@ app.use(cors());
 // Permitir payloads de hasta 10mb para subida de fotos en base64 desde el dispositivo
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ limit: '10mb', extended: true }));
-
-// Servir archivos estáticos subidos públicamente
-const uploadsDir = path.join(process.cwd(), 'public', 'uploads');
-if (!fs.existsSync(uploadsDir)) {
-  fs.mkdirSync(uploadsDir, { recursive: true });
-}
-app.use('/uploads', express.static(uploadsDir));
 
 // ==============================================================================
 // 1. RUTAS DE USUARIOS Y AUTENTICACIÓN

@@ -16,7 +16,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
   const [rememberMe, setRememberMe] = useState(true);
   const [errorMsg, setErrorMsg] = useState("");
   const [forgotSuccessMsg, setForgotSuccessMsg] = useState("");
-  const [directResetUrl, setDirectResetUrl] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [forgotStep, setForgotStep] = useState<"email" | "code">("email");
   const [resetCode, setResetCode] = useState("");
@@ -152,7 +151,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
     e.preventDefault();
     setErrorMsg("");
     setForgotSuccessMsg("");
-    setDirectResetUrl(null);
 
     if (!email) {
       setErrorMsg("Por favor ingresa tu correo electrónico.");
@@ -180,9 +178,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
         data.message ||
           `Hemos enviado un código de 6 dígitos a ${email}. Por favor revisa tu bandeja de entrada o spam.`
       );
-      if (data.resetUrl) {
-        setDirectResetUrl(data.resetUrl);
-      }
       setForgotStep("code");
     } catch (err: any) {
       console.error("Error al solicitar recuperación:", err);

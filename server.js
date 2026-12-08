@@ -25,8 +25,8 @@ const VAPID_SUBJECT = process.env.VAPID_SUBJECT || 'mailto:spaholistico31@gmail.
 
 webpush.setVapidDetails(VAPID_SUBJECT, VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY);
 
-// Asegurar tabla de suscripciones push al iniciar el servidor
-async function ensurePushSubscriptionsTable() {
+// Asegurar tablas auxiliares (push_subscriptions y comprobantes) al iniciar el servidor
+async function ensureAuxTables() {
   try {
     await pool.query(`
       CREATE TABLE IF NOT EXISTS push_subscriptions (
@@ -39,11 +39,20 @@ async function ensurePushSubscriptionsTable() {
         fecha_creacion TIMESTAMP DEFAULT CURRENT_TIMESTAMP
       )
     `);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS comprobantes (
+        id SERIAL PRIMARY KEY,
+        nombre_archivo VARCHAR(255),
+        mime_type VARCHAR(100) DEFAULT 'image/jpeg',
+        datos_base64 TEXT NOT NULL,
+        fecha_creacion TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      )
+    `);
   } catch (err) {
-    console.warn('Aviso al verificar tabla push_subscriptions:', err.message);
+    console.warn('Aviso al verificar tablas auxiliares:', err.message);
   }
 }
-ensurePushSubscriptionsTable();
+ensureAuxTables();
 
 const app = express();
 app.set('trust proxy', 1);
@@ -1066,7 +1075,7 @@ app.delete('/api/citas/:id', async (req, res) => {
   }
 });
 
-// Subir y alojar comprobante de pago con generación de enlace público para WhatsApp
+// Subir y alojar comprobante de pago de forma DEFINITIVA en PostgreSQL (sin vencimiento)
 app.post('/api/upload-comprobante', async (req, res) => {
   const { image, filename } = req.body;
   if (!image) {
@@ -1074,48 +1083,66 @@ app.post('/api/upload-comprobante', async (req, res) => {
   }
 
   try {
-    const uploadsDir = path.join(process.cwd(), 'public', 'uploads');
-    if (!fs.existsSync(uploadsDir)) {
-      fs.mkdirSync(uploadsDir, { recursive: true });
-    }
+    const dataUrlMatch = String(image).match(/^data:([^;]+);base64,(.+)$/s);
+    const mimeType = dataUrlMatch ? dataUrlMatch[1] : 'image/jpeg';
+    const base64Data = dataUrlMatch ? dataUrlMatch[2] : String(image).replace(/^data:[^;]+;base64,/, '');
 
-    const ext = path.extname(filename || 'comprobante.jpg') || '.jpg';
-    const uniqueName = `capture-${Date.now()}-${Math.floor(Math.random() * 1000)}${ext}`;
-    const filePath = path.join(uploadsDir, uniqueName);
+    const extFromMime = mimeType.split('/')[1]?.replace('jpeg', 'jpg') || 'jpg';
+    const safeFilename = (filename || `capture-${Date.now()}.${extFromMime}`).slice(0, 240);
 
-    const base64Data = image.replace(/^data:image\/\w+;base64,/, '');
-    const buffer = Buffer.from(base64Data, 'base64');
-    fs.writeFileSync(filePath, buffer);
+    const inserted = await pool.query(
+      `INSERT INTO comprobantes (nombre_archivo, mime_type, datos_base64)
+       VALUES ($1, $2, $3)
+       RETURNING id`,
+      [safeFilename, mimeType, base64Data]
+    );
 
-    let publicUrl = null;
-    try {
-      const blob = new Blob([buffer]);
-      const fd = new FormData();
-      fd.append('file', blob, uniqueName);
-      const tmpRes = await fetch('https://tmpfiles.org/api/v1/upload', { method: 'POST', body: fd });
-      if (tmpRes.ok) {
-        const json = await tmpRes.json();
-        if (json?.data?.url) {
-          publicUrl = json.data.url.replace('tmpfiles.org/', 'tmpfiles.org/dl/');
-        }
-      }
-    } catch (e) {
-      console.warn('Fallo subida a tmpfiles.org:', e.message);
-    }
-
+    const comprobanteId = inserted.rows[0].id;
     const host = req.get('host') || 'localhost:5000';
-    const protocol = req.protocol || 'http';
-    const localUrl = `${protocol}://${host}/uploads/${uniqueName}`;
+    const forwardedProto = req.headers['x-forwarded-proto'];
+    const protocol = (typeof forwardedProto === 'string' ? forwardedProto.split(',')[0].trim() : null) || req.protocol || 'http';
+    const permanentUrl = `${protocol}://${host}/api/comprobantes/${comprobanteId}`;
 
-    res.json({
+    res.status(201).json({
       status: 'success',
-      url: localUrl,
-      publicUrl: publicUrl || localUrl,
-      filename: uniqueName
+      id: comprobanteId,
+      url: permanentUrl,
+      publicUrl: permanentUrl,
+      filename: safeFilename
     });
   } catch (error) {
-    console.error('Error al guardar comprobante:', error);
-    res.status(500).json({ error: 'Error al procesar comprobante' });
+    console.error('Error al guardar comprobante en PostgreSQL:', error);
+    res.status(500).json({ error: 'Error al guardar el comprobante en la base de datos.' });
+  }
+});
+
+// Servir comprobante de pago de forma permanente directamente desde PostgreSQL
+app.get('/api/comprobantes/:id', async (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  if (isNaN(id)) {
+    return res.status(400).json({ error: 'ID de comprobante inválido.' });
+  }
+
+  try {
+    const result = await pool.query(
+      'SELECT nombre_archivo, mime_type, datos_base64 FROM comprobantes WHERE id = $1',
+      [id]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(404).send('Comprobante no encontrado.');
+    }
+
+    const { nombre_archivo, mime_type, datos_base64 } = result.rows[0];
+    const buffer = Buffer.from(datos_base64, 'base64');
+
+    res.setHeader('Content-Type', mime_type || 'image/jpeg');
+    res.setHeader('Content-Disposition', `inline; filename="${(nombre_archivo || `comprobante-${id}.jpg`).replace(/"/g, '')}"`);
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.send(buffer);
+  } catch (error) {
+    console.error('Error al consultar comprobante:', error);
+    res.status(500).send('Error al cargar el comprobante.');
   }
 });
 

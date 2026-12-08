@@ -117,3 +117,12 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
   auth TEXT NOT NULL,
   fecha_creacion TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+
+-- 5. TABLA DE COMPROBANTES DE PAGO (Almacenamiento definitivo en base de datos)
+CREATE TABLE IF NOT EXISTS comprobantes (
+  id SERIAL PRIMARY KEY,
+  nombre_archivo VARCHAR(255),
+  mime_type VARCHAR(100) DEFAULT 'image/jpeg',
+  datos_base64 TEXT NOT NULL,
+  fecha_creacion TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);

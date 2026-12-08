@@ -180,41 +180,55 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
     });
   };
 
-  // Función para subir captura y generar enlace público para WhatsApp y panel
+  // Comprimir imagen en cliente para guardar liviano y definitivo en PostgreSQL
+  const fileToOptimizedBase64 = (file: File): Promise<string> => {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = reject;
+      reader.onload = () => {
+        const result = reader.result as string;
+        if (!file.type.startsWith("image/") || file.size < 350 * 1024) {
+          resolve(result);
+          return;
+        }
+        const img = new Image();
+        img.onerror = () => resolve(result);
+        img.onload = () => {
+          const maxDim = 1400;
+          let { width, height } = img;
+          if (width > maxDim || height > maxDim) {
+            if (width >= height) {
+              height = Math.round((height * maxDim) / width);
+              width = maxDim;
+            } else {
+              width = Math.round((width * maxDim) / height);
+              height = maxDim;
+            }
+          }
+          const canvas = document.createElement("canvas");
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) {
+            resolve(result);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, width, height);
+          resolve(canvas.toDataURL("image/jpeg", 0.82));
+        };
+        img.src = result;
+      };
+      reader.readAsDataURL(file);
+    });
+  };
+
+  // Subir captura directamente a PostgreSQL para generar enlace definitivo (nunca vence)
   const uploadReceiptFile = async (file: File): Promise<string> => {
     setIsUploadingReceipt(true);
 
-    // 1. Intentar subir primero a servicio público con CORS directo (tmpfiles.org)
-    try {
-      const fd = new FormData();
-      fd.append("file", file);
-      const res = await fetch("https://tmpfiles.org/api/v1/upload", {
-        method: "POST",
-        body: fd,
-      });
-      if (res.ok) {
-        const json = await res.json();
-        if (json?.data?.url) {
-          const directUrl = json.data.url.replace("tmpfiles.org/", "tmpfiles.org/dl/");
-          setUploadedReceiptUrl(directUrl);
-          setIsUploadingReceipt(false);
-          return directUrl;
-        }
-      }
-    } catch (err) {
-      console.warn("Subida directa a tmpfiles falló, probando vía backend:", err);
-    }
-
-    // 2. Intentar vía backend Node.js
     try {
       const API_URL = getApiUrl();
-
-      const base64 = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result as string);
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
-      });
+      const base64 = await fileToOptimizedBase64(file);
 
       const res = await fetch(`${API_URL}/api/upload-comprobante`, {
         method: "POST",
@@ -235,7 +249,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
         }
       }
     } catch (err) {
-      console.warn("Subida a backend falló:", err);
+      console.warn("Error al guardar comprobante en la base de datos:", err);
     }
 
     setIsUploadingReceipt(false);

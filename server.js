@@ -202,11 +202,47 @@ const createMailTransporter = (useStartTls = false) => {
   return null;
 };
 
-// Envío inteligente de correo: soporta APIs HTTP (Resend/Brevo, ideales para Render Free) + Gmail/SMTP
+// Envío inteligente de correo: soporta APIs HTTPS (Google Apps Script / Brevo / Resend, nunca bloqueados en Render) + Gmail/SMTP local
 async function sendRecoveryEmail({ to, subject, text, html }) {
   const fromEmail = process.env.EMAIL_FROM || process.env.EMAIL_USER || process.env.SMTP_USER || 'no-reply@mispaholistico.com';
 
-  // Prioridad 1: Resend API por HTTPS (puerto 443, nunca bloqueado en Render)
+  // Prioridad 1: Google Apps Script Web App por HTTPS (puerto 443, usa tu propio Gmail sin bloqueo de Render)
+  if (process.env.GOOGLE_SCRIPT_MAIL_URL) {
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 15000);
+      const res = await fetch(process.env.GOOGLE_SCRIPT_MAIL_URL.trim(), {
+        method: 'POST',
+        redirect: 'follow',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          secret: (process.env.GOOGLE_SCRIPT_MAIL_SECRET || '').trim(),
+          to,
+          subject,
+          text,
+          html,
+        }),
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
+      const rawText = await res.text().catch(() => '');
+      let parsed = null;
+      try {
+        parsed = rawText ? JSON.parse(rawText) : null;
+      } catch {}
+      if (res.ok && (!parsed || parsed.ok !== false)) {
+        console.log(`✉️ Correo enviado vía Google Apps Script (HTTPS) a: ${to}`);
+        return { emailSent: true, emailError: null };
+      }
+      console.error('❌ Error Google Apps Script:', res.status, rawText.slice(0, 200));
+      return { emailSent: false, emailError: `GoogleScript (${parsed?.error || res.status})` };
+    } catch (err) {
+      console.error('❌ Error conectando con Google Apps Script:', err.message);
+      return { emailSent: false, emailError: err.message };
+    }
+  }
+
+  // Prioridad 2: Resend API por HTTPS (puerto 443, nunca bloqueado en Render)
   if (process.env.RESEND_API_KEY) {
     try {
       const controller = new AbortController();

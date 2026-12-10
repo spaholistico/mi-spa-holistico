@@ -1,8 +1,6 @@
 import express from 'express';
 import cors from 'cors';
 import bcrypt from 'bcryptjs';
-import crypto from 'crypto';
-import nodemailer from 'nodemailer';
 import { createRequire } from 'module';
 import pool from './db.js';
 import dotenv from 'dotenv';
@@ -45,6 +43,9 @@ async function ensureAuxTables() {
         datos_base64 TEXT NOT NULL,
         fecha_creacion TIMESTAMP DEFAULT CURRENT_TIMESTAMP
       )
+    `);
+    await pool.query(`
+      ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS ultimo_cambio_clave TIMESTAMP
     `);
   } catch (err) {
     console.warn('Aviso al verificar tablas auxiliares:', err.message);
@@ -161,372 +162,99 @@ app.get('/api/usuarios', async (req, res) => {
 });
 
 // ==============================================================================
-// SISTEMA DE RECUPERACIÓN DE CONTRASEÑA (PASSWORD RESET TOKEN)
+// SISTEMA DE RECUPERACIÓN DE CONTRASEÑA DIRECTA (CORREO + TELÉFONO + LÍMITE 7 DÍAS)
 // ==============================================================================
 
-// Helper para configurar el transporte SMTP/Gmail con IPv4 forzado y timeouts cortos
-const createMailTransporter = (useStartTls = false) => {
-  // Opción 1: Gmail directo (EMAIL_USER y EMAIL_PASS contraseña de aplicación de 16 letras)
-  if (process.env.EMAIL_USER && process.env.EMAIL_PASS) {
-    return nodemailer.createTransport({
-      host: 'smtp.gmail.com',
-      port: useStartTls ? 587 : 465,
-      secure: !useStartTls,
-      family: 4,
-      connectionTimeout: 10000,
-      greetingTimeout: 10000,
-      socketTimeout: 12000,
-      auth: {
-        user: process.env.EMAIL_USER.trim(),
-        pass: process.env.EMAIL_PASS.replace(/\s+/g, ''),
-      },
-    });
-  }
+const PASSWORD_RESET_COOLDOWN_DAYS = 7;
 
-  // Opción 2: Servidor SMTP estándar
-  if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) {
-    return nodemailer.createTransport({
-      host: process.env.SMTP_HOST.trim(),
-      port: Number(process.env.SMTP_PORT) || 587,
-      secure: Number(process.env.SMTP_PORT) === 465,
-      family: 4,
-      connectionTimeout: 10000,
-      greetingTimeout: 10000,
-      socketTimeout: 12000,
-      auth: {
-        user: process.env.SMTP_USER.trim(),
-        pass: process.env.SMTP_PASS,
-      },
-    });
-  }
-  return null;
-};
-
-// Envío inteligente de correo: soporta APIs HTTPS (Google Apps Script / Brevo / Resend, nunca bloqueados en Render) + Gmail/SMTP local
-async function sendRecoveryEmail({ to, subject, text, html }) {
-  const fromEmail = process.env.EMAIL_FROM || process.env.EMAIL_USER || process.env.SMTP_USER || 'no-reply@mispaholistico.com';
-
-  // Prioridad 1: Google Apps Script Web App por HTTPS (puerto 443, usa tu propio Gmail sin bloqueo de Render)
-  if (process.env.GOOGLE_SCRIPT_MAIL_URL) {
-    try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 15000);
-      const res = await fetch(process.env.GOOGLE_SCRIPT_MAIL_URL.trim(), {
-        method: 'POST',
-        redirect: 'follow',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          secret: (process.env.GOOGLE_SCRIPT_MAIL_SECRET || '').trim(),
-          to,
-          subject,
-          text,
-          html,
-        }),
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
-      const rawText = await res.text().catch(() => '');
-      let parsed = null;
-      try {
-        parsed = rawText ? JSON.parse(rawText) : null;
-      } catch {}
-      if (res.ok && (!parsed || parsed.ok !== false)) {
-        console.log(`✉️ Correo enviado vía Google Apps Script (HTTPS) a: ${to}`);
-        return { emailSent: true, emailError: null };
-      }
-      console.error('❌ Error Google Apps Script:', res.status, rawText.slice(0, 200));
-      return { emailSent: false, emailError: `GoogleScript (${parsed?.error || res.status})` };
-    } catch (err) {
-      console.error('❌ Error conectando con Google Apps Script:', err.message);
-      return { emailSent: false, emailError: err.message };
-    }
-  }
-
-  // Prioridad 2: Resend API por HTTPS (puerto 443, nunca bloqueado en Render)
-  if (process.env.RESEND_API_KEY) {
-    try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 10000);
-      const res = await fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${process.env.RESEND_API_KEY.trim()}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          from: process.env.RESEND_FROM || `Mi Spa Holístico <onboarding@resend.dev>`,
-          to: [to],
-          subject,
-          text,
-          html,
-        }),
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
-      if (res.ok) {
-        console.log(`✉️ Correo enviado vía Resend API a: ${to}`);
-        return { emailSent: true, emailError: null };
-      }
-      const errBody = await res.text().catch(() => '');
-      console.error('❌ Error Resend API:', res.status, errBody);
-      return { emailSent: false, emailError: `Resend (${res.status})` };
-    } catch (err) {
-      console.error('❌ Error conectando con Resend API:', err.message);
-      return { emailSent: false, emailError: err.message };
-    }
-  }
-
-  // Prioridad 2: Brevo API por HTTPS (puerto 443, nunca bloqueado en Render)
-  if (process.env.BREVO_API_KEY) {
-    try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 10000);
-      const res = await fetch('https://api.brevo.com/v3/smtp/email', {
-        method: 'POST',
-        headers: {
-          'api-key': process.env.BREVO_API_KEY.trim(),
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          sender: { name: 'Mi Spa Holístico', email: fromEmail },
-          to: [{ email: to }],
-          subject,
-          textContent: text,
-          htmlContent: html,
-        }),
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
-      if (res.ok) {
-        console.log(`✉️ Correo enviado vía Brevo API a: ${to}`);
-        return { emailSent: true, emailError: null };
-      }
-      const errBody = await res.text().catch(() => '');
-      console.error('❌ Error Brevo API:', res.status, errBody);
-      return { emailSent: false, emailError: `Brevo (${res.status})` };
-    } catch (err) {
-      console.error('❌ Error conectando con Brevo API:', err.message);
-      return { emailSent: false, emailError: err.message };
-    }
-  }
-
-  // Prioridad 3: Nodemailer (Gmail IPv4 puerto 465, con reintento automático en puerto 587)
-  const transporter = createMailTransporter(false);
-  if (!transporter) {
-    console.warn('⚠️ AVISO: No hay credenciales de envío configuradas (RESEND_API_KEY, BREVO_API_KEY o EMAIL_USER/EMAIL_PASS).');
-    return { emailSent: false, emailError: 'Sin credenciales de correo configuradas en el servidor' };
-  }
-
-  try {
-    await transporter.sendMail({
-      from: `"Mi Spa Holístico" <${fromEmail}>`,
-      to,
-      subject,
-      text,
-      html,
-    });
-    console.log(`✉️ Correo con código de 6 dígitos enviado satisfactoriamente a: ${to}`);
-    return { emailSent: true, emailError: null };
-  } catch (mailErr) {
-    console.error('❌ Error al enviar correo (puerto 465):', mailErr.code || '', mailErr.message);
-
-    // Si es Gmail y falló puerto 465 por red/timeout, reintentar con STARTTLS puerto 587
-    if (process.env.EMAIL_USER && process.env.EMAIL_PASS) {
-      try {
-        const fallbackTransporter = createMailTransporter(true);
-        await fallbackTransporter.sendMail({
-          from: `"Mi Spa Holístico" <${fromEmail}>`,
-          to,
-          subject,
-          text,
-          html,
-        });
-        console.log(`✉️ Correo enviado satisfactoriamente por puerto 587 a: ${to}`);
-        return { emailSent: true, emailError: null };
-      } catch (retryErr) {
-        console.error('❌ Error al reintentar correo (puerto 587):', retryErr.code || '', retryErr.message);
-        return { emailSent: false, emailError: `${retryErr.code || 'SMTP'}: ${retryErr.message}` };
-      }
-    }
-
-    return { emailSent: false, emailError: `${mailErr.code || 'SMTP'}: ${mailErr.message}` };
-  }
+function normalizePhoneDigits(phone) {
+  const digits = String(phone || '').replace(/\D/g, '');
+  // Comparar últimos 10 dígitos para aceptar 0412..., 412..., +58412...
+  return digits.length > 10 ? digits.slice(-10) : digits;
 }
 
-// 1. SOLICITUD: Genera token criptográfico único y envía enlace de recuperación por correo
-app.post('/api/auth/forgot-password', async (req, res) => {
-  const { email } = req.body;
+app.post('/api/auth/reset-password-direct', async (req, res) => {
+  const { email, telefono, newPassword } = req.body;
 
-  if (!email) {
-    return res.status(400).json({ error: 'Por favor ingresa tu correo electrónico.' });
+  if (!email || !telefono || !newPassword) {
+    return res.status(400).json({
+      error: 'Correo electrónico, teléfono registrado y nueva contraseña son obligatorios.',
+    });
   }
 
-  const cleanEmail = email.trim().toLowerCase();
+  if (String(newPassword).length < 4) {
+    return res.status(400).json({
+      error: 'La nueva contraseña debe tener al menos 4 caracteres.',
+    });
+  }
+
+  const cleanEmail = String(email).trim().toLowerCase();
+  const inputPhone = normalizePhoneDigits(telefono);
+
+  if (inputPhone.length < 7) {
+    return res.status(400).json({
+      error: 'Ingresa un número de teléfono válido (al menos 7 dígitos).',
+    });
+  }
 
   try {
     const result = await pool.query(
-      'SELECT id, nombre, email FROM usuarios WHERE LOWER(email) = $1',
+      'SELECT id, nombre, email, telefono, rol, ultimo_cambio_clave FROM usuarios WHERE LOWER(email) = $1',
       [cleanEmail]
     );
 
     if (result.rows.length === 0) {
       return res.status(404).json({
-        error: `El correo "${cleanEmail}" no está registrado en el sistema. Por favor verifica que esté bien escrito o regístrate.`
+        error: 'No encontramos ninguna cuenta registrada con ese correo electrónico.',
       });
     }
 
     const usuario = result.rows[0];
 
-    // Generar token criptográfico único (64 caracteres hexadecimales)
-    const resetToken = crypto.randomBytes(32).toString('hex');
-
-    // Expiración del enlace único: 30 minutos
-    const expira = new Date(Date.now() + 30 * 60 * 1000);
-
-    // Guardar el token único en la base de datos
-    await pool.query(
-      'UPDATE usuarios SET reset_token = $1, reset_token_expira = $2 WHERE id = $3',
-      [resetToken, expira, usuario.id]
-    );
-
-    // Construir enlace único de un solo uso
-    const clientOrigin = req.headers.origin || req.headers.referer || 'http://localhost:3000';
-    const baseUrl = clientOrigin.replace(/\/+$/, '');
-    const resetUrl = `${baseUrl}/?reset_token=${resetToken}`;
-
-    // Envío del correo con el enlace único (Resend / Brevo HTTPS o Gmail/SMTP)
-    const { emailSent, emailError } = await sendRecoveryEmail({
-      to: usuario.email,
-      subject: 'Restablece tu Contraseña — Mi Spa Holístico',
-      text: `Hola ${usuario.nombre},\n\nHemos recibido una solicitud para restablecer tu contraseña en Mi Spa Holístico.\n\nAbre el siguiente enlace único para crear tu nueva contraseña (válido por 30 minutos y de un solo uso):\n${resetUrl}\n\nSi no realizaste esta solicitud, puedes ignorar este mensaje.`,
-      html: `
-        <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; background-color: #f8fafc; padding: 24px; border-radius: 16px; border: 1px solid #e2e8f0;">
-          <div style="text-align: center; margin-bottom: 24px;">
-            <h1 style="color: #034b75; margin-bottom: 4px; font-size: 24px;">Mi Spa Holístico</h1>
-            <p style="color: #64748b; font-size: 14px; margin: 0;">Santuario de Salud &amp; Bienestar</p>
-          </div>
-          <div style="background-color: #ffffff; padding: 28px; border-radius: 12px; border: 1px solid #e2e8f0; text-align: center;">
-            <h2 style="color: #0f172a; font-size: 18px; margin-top: 0;">Hola, ${usuario.nombre}</h2>
-            <p style="color: #475569; font-size: 15px; line-height: 1.6; margin-bottom: 24px;">
-              Hemos recibido una solicitud para restablecer tu contraseña. Haz clic en el botón de abajo para acceder a tu enlace único y crear una nueva clave:
-            </p>
-
-            <div style="margin: 24px 0;">
-              <a href="${resetUrl}" style="background-color: #0284c7; color: #ffffff; padding: 14px 32px; text-decoration: none; border-radius: 50px; font-weight: bold; font-size: 15px; display: inline-block;">
-                Restablecer Mi Contraseña
-              </a>
-            </div>
-
-            <p style="color: #64748b; font-size: 12px; margin: 16px 0 8px 0;">
-              Este enlace es de <strong>un solo uso</strong> y expira en <strong>30 minutos</strong>.
-            </p>
-
-            <p style="color: #64748b; font-size: 12px; line-height: 1.5; word-break: break-all; background-color: #f0f7ff; padding: 12px; border-radius: 8px; margin-top: 16px;">
-              Si el botón no funciona, copia y pega este enlace en tu navegador:<br />
-              <a href="${resetUrl}" style="color: #0369a1;">${resetUrl}</a>
-            </p>
-
-            <p style="color: #94a3b8; font-size: 12px; margin-top: 24px; border-top: 1px solid #f1f5f9; padding-top: 14px;">
-              Si no realizaste esta solicitud, puedes ignorar este correo; tu cuenta permanece completamente segura.
-            </p>
-          </div>
-        </div>
-      `,
-    });
-
-    if (!emailSent) {
-      return res.status(502).json({
-        error: `No se pudo enviar el correo de recuperación (${emailError || 'error del servidor de correo'}). Verifica la configuración de correo en el servidor.`,
+    // Proteger cuenta de administrador frente a cambios públicos
+    if (usuario.rol === 'admin' || cleanEmail === 'spaholistico31@gmail.com') {
+      return res.status(403).json({
+        error: 'La cuenta de administrador está protegida y no puede restablecerse desde esta pantalla.',
       });
     }
 
-    res.json({
-      status: 'success',
-      message: `Hemos enviado un enlace único de recuperación a ${usuario.email}. Revisa tu bandeja de entrada o spam y haz clic en él para crear tu nueva contraseña.`,
-      emailSent: true,
-      email: usuario.email,
-    });
-
-  } catch (error) {
-    console.error('Error en forgot-password:', error);
-    res.status(500).json({ error: 'Error interno del servidor al procesar la solicitud.' });
-  }
-});
-
-// 2. VALIDACIÓN DEL ENLACE ÚNICO (TOKEN)
-app.get('/api/auth/verify-reset-token/:token', async (req, res) => {
-  const { token } = req.params;
-
-  try {
-    const result = await pool.query(
-      'SELECT id, nombre, email, reset_token_expira FROM usuarios WHERE reset_token = $1 AND reset_token_expira > NOW()',
-      [token]
-    );
-
-    if (result.rows.length === 0) {
+    const savedPhone = normalizePhoneDigits(usuario.telefono);
+    if (!savedPhone || savedPhone !== inputPhone) {
       return res.status(400).json({
-        valid: false,
-        error: 'El enlace de recuperación es inválido, ya fue usado o ha expirado. Por favor solicita uno nuevo.'
+        error: 'El número de teléfono no coincide con el registrado en esta cuenta.',
       });
     }
 
-    const usuario = result.rows[0];
-    res.json({
-      valid: true,
-      email: usuario.email,
-      nombre: usuario.nombre
-    });
-  } catch (error) {
-    console.error('Error al verificar token:', error);
-    res.status(500).json({ valid: false, error: 'Error del servidor al verificar el enlace.' });
-  }
-});
+    // Verificar límite de 1 cambio cada 7 días
+    if (usuario.ultimo_cambio_clave) {
+      const lastChangeMs = new Date(usuario.ultimo_cambio_clave).getTime();
+      const cooldownMs = PASSWORD_RESET_COOLDOWN_DAYS * 24 * 60 * 60 * 1000;
+      const elapsedMs = Date.now() - lastChangeMs;
 
-// 3. ACTUALIZACIÓN: Encripta la nueva clave e invalida el enlace único de inmediato
-app.post('/api/auth/reset-password', async (req, res) => {
-  const { token, newPassword } = req.body;
-  const cleanToken = (token || '').toString().trim();
-
-  if (!cleanToken || !newPassword) {
-    return res.status(400).json({ error: 'El enlace de recuperación y la nueva contraseña son obligatorios.' });
-  }
-
-  if (newPassword.length < 4) {
-    return res.status(400).json({ error: 'La nueva contraseña debe tener al menos 4 caracteres.' });
-  }
-
-  try {
-    const result = await pool.query(
-      'SELECT id, nombre, email FROM usuarios WHERE reset_token = $1 AND reset_token_expira > NOW()',
-      [cleanToken]
-    );
-
-    if (result.rows.length === 0) {
-      return res.status(400).json({
-        error: 'El enlace de recuperación es inválido, ya fue usado o ha expirado. Por favor solicita uno nuevo.'
-      });
+      if (elapsedMs < cooldownMs) {
+        const remainingDays = Math.ceil((cooldownMs - elapsedMs) / (24 * 60 * 60 * 1000));
+        return res.status(429).json({
+          error: `Ya cambiaste tu contraseña recientemente. Por seguridad, podrás volver a cambiarla en ${remainingDays} ${remainingDays === 1 ? 'día' : 'días'}.`,
+          remainingDays,
+        });
+      }
     }
 
-    const usuario = result.rows[0];
-
-    // Encriptar la nueva contraseña con bcrypt
     const salt = await bcrypt.genSalt(10);
-    const clave_encriptada = await bcrypt.hash(newPassword, salt);
+    const clave_encriptada = await bcrypt.hash(String(newPassword), salt);
 
-    // Actualizar contraseña e INVALIDAR token inmediatamente (un solo uso)
     await pool.query(
-      'UPDATE usuarios SET clave_encriptada = $1, reset_token = NULL, reset_token_expira = NULL WHERE id = $2',
+      'UPDATE usuarios SET clave_encriptada = $1, ultimo_cambio_clave = NOW(), reset_token = NULL, reset_token_expira = NULL WHERE id = $2',
       [clave_encriptada, usuario.id]
     );
 
     res.json({
       status: 'success',
-      message: '¡Tu contraseña ha sido actualizada exitosamente! Ya puedes iniciar sesión con tu nueva contraseña.'
+      message: '¡Tu contraseña ha sido actualizada con éxito! Ya puedes iniciar sesión.',
     });
-
   } catch (error) {
-    console.error('Error al restablecer contraseña:', error);
-    res.status(500).json({ error: 'Error del servidor al actualizar la contraseña.' });
+    console.error('Error al restablecer contraseña directa:', error);
+    res.status(500).json({ error: 'Error interno del servidor al actualizar la contraseña.' });
   }
 });
 

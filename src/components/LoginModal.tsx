@@ -36,8 +36,11 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   const [errorMsg, setErrorMsg] = useState("");
   const [successMsg, setSuccessMsg] = useState("");
   const [forgotEmail, setForgotEmail] = useState("");
-  const [forgotSuccess, setForgotSuccess] = useState("");
-  const [forgotSent, setForgotSent] = useState(false);
+  const [forgotPhone, setForgotPhone] = useState("");
+  const [forgotNewPassword, setForgotNewPassword] = useState("");
+  const [forgotConfirmPassword, setForgotConfirmPassword] = useState("");
+  const [showForgotPassword, setShowForgotPassword] = useState(false);
+  const [resetSuccess, setResetSuccess] = useState(false);
   const [isForgotLoading, setIsForgotLoading] = useState(false);
   const [isAuthLoading, setIsAuthLoading] = useState(false);
 
@@ -154,24 +157,37 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   const handleForgotPassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg("");
-    setForgotSuccess("");
 
-    if (!forgotEmail) {
-      setErrorMsg("Por favor ingresa tu correo electrónico.");
+    if (!forgotEmail.trim() || !forgotPhone.trim()) {
+      setErrorMsg("Por favor ingresa tu correo y el teléfono registrado en tu cuenta.");
+      return;
+    }
+
+    if (forgotNewPassword.length < 4) {
+      setErrorMsg("La nueva contraseña debe tener al menos 4 caracteres.");
+      return;
+    }
+
+    if (forgotNewPassword !== forgotConfirmPassword) {
+      setErrorMsg("Las contraseñas no coinciden. Por favor verifícalas.");
       return;
     }
 
     setIsForgotLoading(true);
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 25000);
+    const timer = setTimeout(() => controller.abort(), 15000);
 
     try {
       const API_URL = getApiUrl();
 
-      const res = await fetch(`${API_URL}/api/auth/forgot-password`, {
+      const res = await fetch(`${API_URL}/api/auth/reset-password-direct`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: forgotEmail.trim().toLowerCase() }),
+        body: JSON.stringify({
+          email: forgotEmail.trim().toLowerCase(),
+          telefono: forgotPhone.trim(),
+          newPassword: forgotNewPassword,
+        }),
         signal: controller.signal,
       });
 
@@ -184,14 +200,18 @@ export const LoginModal: React.FC<LoginModalProps> = ({
       }
 
       if (!res.ok) {
-        throw new Error(data.error || "No se pudo enviar el enlace de recuperación.");
+        throw new Error(data.error || "No se pudo actualizar la contraseña.");
       }
 
-      setForgotSuccess(
-        data.message ||
-          `Hemos enviado un enlace único de recuperación a ${forgotEmail}. Revisa tu bandeja de entrada o spam y haz clic en él para crear tu nueva contraseña.`
-      );
-      setForgotSent(true);
+      setResetSuccess(true);
+      setTimeout(() => {
+        setMode("login");
+        setResetSuccess(false);
+        setForgotPhone("");
+        setForgotNewPassword("");
+        setForgotConfirmPassword("");
+        setErrorMsg("");
+      }, 2200);
     } catch (err: any) {
       if (err?.name === "AbortError") {
         setErrorMsg("El servidor tardó demasiado en responder. Intenta de nuevo.");
@@ -324,9 +344,8 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                   type="button"
                   onClick={() => {
                     setMode("login");
-                    setForgotSent(false);
+                    setResetSuccess(false);
                     setErrorMsg("");
-                    setForgotSuccess("");
                   }}
                   className="px-3 py-1.5 rounded-xl bg-surface-container text-primary font-label-md text-xs font-bold hover:bg-surface-variant transition-all flex items-center gap-1 cursor-pointer"
                 >
@@ -384,84 +403,27 @@ export const LoginModal: React.FC<LoginModalProps> = ({
               </div>
             )}
 
-            {/* FORGOT PASSWORD FORM (ENLACE ÚNICO POR CORREO) */}
+            {/* FORGOT PASSWORD FORM (CAMBIO DIRECTO POR CORREO + TELÉFONO, LÍMITE CADA 7 DÍAS) */}
             {mode === "forgot" ? (
               <div className="space-y-4 animate-fade-in">
-                {forgotSent ? (
-                  <div className="space-y-4">
-                    <div className="p-5 rounded-2xl bg-secondary-container/60 border border-secondary/30 text-on-secondary-container text-center flex flex-col items-center gap-2.5 shadow-2xs">
-                      <div className="w-12 h-12 rounded-full bg-primary/15 text-primary flex items-center justify-center">
-                        <span className="material-symbols-outlined text-[28px]">
-                          mark_email_read
-                        </span>
-                      </div>
-                      <span className="font-bold text-base text-primary">¡Enlace Único Enviado!</span>
-                      <p className="text-xs leading-relaxed text-on-surface-variant">
-                        {forgotSuccess || (
-                          <>
-                            Hemos enviado un enlace único a <strong>{forgotEmail}</strong>. Revisa tu bandeja de entrada o spam y haz clic en él para crear tu nueva contraseña.
-                          </>
-                        )}
-                      </p>
-                      <span className="text-[11px] font-semibold text-primary/80">
-                        Válido por 30 minutos • De un solo uso
-                      </span>
-                    </div>
-
-                    <div className="flex flex-col gap-2">
-                      <button
-                        type="button"
-                        onClick={handleForgotPassword}
-                        disabled={isForgotLoading}
-                        className="w-full h-11 rounded-full bg-primary text-on-primary font-label-md text-sm font-bold shadow-xs hover:bg-primary-container transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
-                      >
-                        {isForgotLoading ? (
-                          <span className="material-symbols-outlined animate-spin text-[18px]">
-                            progress_activity
-                          </span>
-                        ) : (
-                          <>
-                            <span className="material-symbols-outlined text-[18px]">forward_to_inbox</span>
-                            <span>Reenviar Enlace</span>
-                          </>
-                        )}
-                      </button>
-
-                      <div className="flex items-center justify-between pt-1 px-1">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setForgotSent(false);
-                            setForgotSuccess("");
-                            setErrorMsg("");
-                          }}
-                          className="text-xs text-primary hover:underline font-semibold cursor-pointer"
-                        >
-                          Usar otro correo
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setMode("login");
-                            setForgotSent(false);
-                            setErrorMsg("");
-                            setForgotSuccess("");
-                          }}
-                          className="text-xs text-on-surface-variant hover:text-primary font-semibold cursor-pointer"
-                        >
-                          Volver a Iniciar Sesión
-                        </button>
-                      </div>
-                    </div>
+                {resetSuccess ? (
+                  <div className="p-5 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-900 text-center flex flex-col items-center gap-2 shadow-xs">
+                    <span className="material-symbols-outlined text-[36px] text-emerald-600">
+                      check_circle
+                    </span>
+                    <span className="font-bold text-base text-emerald-800">¡Contraseña Actualizada!</span>
+                    <span className="text-xs text-emerald-700">
+                      Tu nueva clave se guardó correctamente. Volviendo al inicio de sesión...
+                    </span>
                   </div>
                 ) : (
-                  <form onSubmit={handleForgotPassword} className="space-y-4">
+                  <form onSubmit={handleForgotPassword} className="space-y-3.5">
                     <div>
                       <label
                         htmlFor="forgot-modal-email"
                         className="block font-label-sm text-label-sm uppercase tracking-wider text-on-surface-variant mb-1 font-semibold"
                       >
-                        Correo Electrónico *
+                        Correo Electrónico Registrado *
                       </label>
                       <div className="relative">
                         <span className="material-symbols-outlined absolute left-3.5 top-3 text-[18px] text-on-surface-variant pointer-events-none">
@@ -478,8 +440,86 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                           className="w-full h-11 pl-10 pr-4 rounded-xl bg-surface-container-low text-on-surface font-body-md text-body-md placeholder:text-outline focus:outline-none focus:ring-2 focus:ring-primary shadow-xs"
                         />
                       </div>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="forgot-modal-phone"
+                        className="block font-label-sm text-label-sm uppercase tracking-wider text-on-surface-variant mb-1 font-semibold"
+                      >
+                        Teléfono / WhatsApp Registrado *
+                      </label>
+                      <div className="relative">
+                        <span className="material-symbols-outlined absolute left-3.5 top-3 text-[18px] text-on-surface-variant pointer-events-none">
+                          call
+                        </span>
+                        <input
+                          id="forgot-modal-phone"
+                          type="tel"
+                          value={forgotPhone}
+                          onChange={(e) => setForgotPhone(e.target.value)}
+                          placeholder="Ej. 0412 1234567"
+                          required
+                          className="w-full h-11 pl-10 pr-4 rounded-xl bg-surface-container-low text-on-surface font-body-md text-body-md placeholder:text-outline focus:outline-none focus:ring-2 focus:ring-primary shadow-xs"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="forgot-modal-new-pass"
+                        className="block font-label-sm text-label-sm uppercase tracking-wider text-on-surface-variant mb-1 font-semibold"
+                      >
+                        Nueva Contraseña *
+                      </label>
+                      <div className="relative">
+                        <span className="material-symbols-outlined absolute left-3.5 top-3 text-[18px] text-on-surface-variant pointer-events-none">
+                          lock
+                        </span>
+                        <input
+                          id="forgot-modal-new-pass"
+                          type={showForgotPassword ? "text" : "password"}
+                          value={forgotNewPassword}
+                          onChange={(e) => setForgotNewPassword(e.target.value)}
+                          placeholder="Mínimo 4 caracteres"
+                          required
+                          className="w-full h-11 pl-10 pr-11 rounded-xl bg-surface-container-low text-on-surface font-body-md text-body-md placeholder:text-outline focus:outline-none focus:ring-2 focus:ring-primary shadow-xs"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowForgotPassword(!showForgotPassword)}
+                          className="absolute right-3 top-2.5 text-on-surface-variant hover:text-primary cursor-pointer p-0.5"
+                        >
+                          <span className="material-symbols-outlined text-[19px]">
+                            {showForgotPassword ? "visibility_off" : "visibility"}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="forgot-modal-confirm-pass"
+                        className="block font-label-sm text-label-sm uppercase tracking-wider text-on-surface-variant mb-1 font-semibold"
+                      >
+                        Confirmar Nueva Contraseña *
+                      </label>
+                      <div className="relative">
+                        <span className="material-symbols-outlined absolute left-3.5 top-3 text-[18px] text-on-surface-variant pointer-events-none">
+                          lock_reset
+                        </span>
+                        <input
+                          id="forgot-modal-confirm-pass"
+                          type={showForgotPassword ? "text" : "password"}
+                          value={forgotConfirmPassword}
+                          onChange={(e) => setForgotConfirmPassword(e.target.value)}
+                          placeholder="Repite la nueva contraseña"
+                          required
+                          className="w-full h-11 pl-10 pr-4 rounded-xl bg-surface-container-low text-on-surface font-body-md text-body-md placeholder:text-outline focus:outline-none focus:ring-2 focus:ring-primary shadow-xs"
+                        />
+                      </div>
                       <p className="text-[11px] text-on-surface-variant mt-1.5 leading-normal">
-                        Te enviaremos un enlace único y seguro a tu correo para que puedas crear una nueva contraseña.
+                        Por seguridad, puedes cambiar tu contraseña 1 vez cada 7 días validando tu correo y teléfono registrado.
                       </p>
                     </div>
 
@@ -494,8 +534,8 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                         </span>
                       ) : (
                         <>
-                          <span className="material-symbols-outlined text-[18px]">link</span>
-                          <span>Enviar Enlace de Recuperación</span>
+                          <span className="material-symbols-outlined text-[18px]">verified</span>
+                          <span>Guardar Nueva Contraseña</span>
                         </>
                       )}
                     </button>
@@ -504,9 +544,8 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                       type="button"
                       onClick={() => {
                         setMode("login");
-                        setForgotSent(false);
+                        setResetSuccess(false);
                         setErrorMsg("");
-                        setForgotSuccess("");
                       }}
                       className="w-full h-9 rounded-full text-on-surface-variant hover:text-primary font-label-md text-xs font-semibold transition-colors cursor-pointer text-center"
                     >
@@ -548,7 +587,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                       htmlFor="reg-phone"
                       className="block font-label-sm text-label-sm uppercase tracking-wider text-on-surface-variant mb-1"
                     >
-                      Teléfono / WhatsApp (Opcional)
+                      Teléfono / WhatsApp *
                     </label>
                     <div className="relative">
                       <span className="material-symbols-outlined absolute left-3.5 top-3 text-[18px] text-on-surface-variant pointer-events-none">
@@ -560,6 +599,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                         value={phone}
                         onChange={(e) => setPhone(e.target.value)}
                         placeholder="Ej. 0412 1234567"
+                        required
                         className="w-full h-11 pl-10 pr-4 rounded-xl bg-surface-container-low text-on-surface font-body-md text-body-md placeholder:text-outline focus:outline-none focus:ring-2 focus:ring-primary shadow-xs"
                       />
                     </div>
@@ -602,8 +642,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                     type="button"
                     onClick={() => {
                       setMode("forgot");
-                      setForgotSent(false);
-                      setForgotSuccess("");
+                      setResetSuccess(false);
                       setErrorMsg("");
                       setSuccessMsg("");
                       setForgotEmail(email);

@@ -16,7 +16,6 @@ import { LoginModal, UserSession } from "./components/LoginModal";
 import { LoginScreen } from "./components/LoginScreen";
 import { WorkingHoursBanner } from "./components/WorkingHoursBanner";
 import { AdminLandingPage } from "./components/AdminLandingPage";
-import { ResetPasswordScreen } from "./components/ResetPasswordScreen";
 import { PushNotificationButton } from "./components/PushNotificationButton";
 import { syncExistingPushSubscription } from "./utils/pushNotifications";
 
@@ -29,55 +28,6 @@ export default function App() {
   const [currentView, setCurrentView] = useState<"home" | "products" | "admin">("home");
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
   const [products, setProducts] = useState<HolisticProduct[]>(getStoredProducts);
-
-  // Check for reset_token in URL query parameters (search, hash or full href)
-  const [resetToken, setResetToken] = useState<string | null>(() => {
-    if (typeof window === "undefined") return null;
-    try {
-      const searchParams = new URLSearchParams(window.location.search);
-      const searchToken = searchParams.get("reset_token") || searchParams.get("token");
-      if (searchToken) return searchToken;
-
-      if (window.location.hash.includes("?")) {
-        const hashParams = new URLSearchParams(window.location.hash.split("?")[1]);
-        const hashToken = hashParams.get("reset_token") || hashParams.get("token");
-        if (hashToken) return hashToken;
-      }
-
-      const match = window.location.href.match(/[?&](?:reset_token|token)=([a-zA-Z0-9]{6,64})/i);
-      return match ? match[1] : null;
-    } catch {
-      return null;
-    }
-  });
-
-  const handleResetComplete = () => {
-    setResetToken(null);
-    if (typeof window !== "undefined") {
-      try {
-        const url = new URL(window.location.href);
-        url.searchParams.delete("reset_token");
-        url.searchParams.delete("token");
-        window.history.replaceState({}, document.title, url.pathname);
-      } catch {
-        window.location.search = "";
-      }
-    }
-  };
-
-  const handleResetCancel = () => {
-    setResetToken(null);
-    if (typeof window !== "undefined") {
-      try {
-        const url = new URL(window.location.href);
-        url.searchParams.delete("reset_token");
-        url.searchParams.delete("token");
-        window.history.replaceState({}, document.title, url.pathname);
-      } catch {
-        window.location.search = "";
-      }
-    }
-  };
 
   const [currentUser, setCurrentUser] = useState<UserSession | null>(() => {
     try {
@@ -227,17 +177,6 @@ export default function App() {
     window.addEventListener("scroll", handleScroll, { passive: true });
     return () => window.removeEventListener("scroll", handleScroll);
   }, [currentUser, currentView]);
-
-  // ZERO GATE: If there's an active password reset token in the URL, render ResetPasswordScreen!
-  if (resetToken) {
-    return (
-      <ResetPasswordScreen
-        token={resetToken}
-        onComplete={handleResetComplete}
-        onCancel={handleResetCancel}
-      />
-    );
-  }
 
   // FIRST GATE: If not logged in, show the LoginScreen as the first screen!
   if (!currentUser) {

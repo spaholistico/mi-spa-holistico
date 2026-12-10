@@ -101,7 +101,7 @@ async function runMigration() {
         descripcion_corta: 'Herramientas de cuarzo rosa natural brasileño para drenaje linfático.',
         descripcion: 'Instrumentos tallados a mano en piedra semipreciosa de cuarzo rosa 100% auténtico.',
         ingredientes: 'Cuarzo rosa natural de grado gemológico con herrajes reforzados silenciosos.',
-        benefits: 'Estimulación del drenaje linfático facial\nDisminución de bolsas perioculares\nEfecto lifting y definición mandibular',
+        beneficios: 'Estimulación del drenaje linfático facial\nDisminución de bolsas perioculares\nEfecto lifting y definición mandibular',
         modo_uso: 'Utilizar diariamente sobre el rostro limpio con movimientos ascendentes.',
         imagen_url: 'https://images.unsplash.com/photo-1598440947619-2c35fc9aa908?auto=format&fit=crop&w=800&q=80',
         en_stock: true
@@ -251,7 +251,7 @@ async function runMigration() {
         duracion_minutos: 45,
         descripcion: 'Exfoliación química controlada con alfahidroxiácidos y cóctel de vitamina C.',
         consiste_en: 'Aplicación de complejos de ácidos glicólico/mandélico y mascarilla neutralizante oclusiva.',
-        benefits: 'Atenuación de manchas e hiperpigmentación, estímulo de síntesis de colágeno y piel radiante.',
+        beneficios: 'Atenuación de manchas e hiperpigmentación, estímulo de síntesis de colágeno y piel radiante.',
         ideal_para: 'Manchas solares, marcas posacné, piel opaca y fotoenvejecimiento.',
         imagen_url: 'https://images.unsplash.com/photo-1512290900672-1f415f3ec561?auto=format&fit=crop&w=800&q=80',
         activo: true

@@ -26,13 +26,24 @@ export const ResetPasswordScreen: React.FC<ResetPasswordScreenProps> = ({
 
   // 1. VALIDAR TOKEN AL CARGAR LA PÁGINA
   useEffect(() => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+
     const verifyToken = async () => {
       setIsValidating(true);
       setValidationError("");
 
       try {
-        const res = await fetch(`${getApiUrl()}/api/auth/verify-reset-token/${token}`);
-        const data = await res.json();
+        const res = await fetch(`${getApiUrl()}/api/auth/verify-reset-token/${encodeURIComponent(token)}`, {
+          signal: controller.signal,
+        });
+        const rawText = await res.text();
+        let data: any = {};
+        try {
+          data = rawText ? JSON.parse(rawText) : {};
+        } catch {
+          data = { error: "El servidor está iniciando. Recarga la página en unos segundos." };
+        }
 
         if (res.ok && data.valid) {
           setIsValidToken(true);
@@ -45,12 +56,18 @@ export const ResetPasswordScreen: React.FC<ResetPasswordScreenProps> = ({
           );
         }
       } catch (err: any) {
-        console.error("Error al validar token:", err);
-        setIsValidToken(false);
-        setValidationError(
-          "No se pudo conectar con el servidor para validar el enlace de recuperación."
-        );
+        if (err?.name === "AbortError") {
+          setIsValidToken(false);
+          setValidationError("El servidor tardó demasiado en responder. Recarga la página para intentar de nuevo.");
+        } else {
+          console.error("Error al validar token:", err);
+          setIsValidToken(false);
+          setValidationError(
+            "No se pudo conectar con el servidor para validar el enlace de recuperación."
+          );
+        }
       } finally {
+        clearTimeout(timer);
         setIsValidating(false);
       }
     };
@@ -58,10 +75,16 @@ export const ResetPasswordScreen: React.FC<ResetPasswordScreenProps> = ({
     if (token) {
       verifyToken();
     } else {
+      clearTimeout(timer);
       setIsValidating(false);
       setIsValidToken(false);
-      setValidationError("No se proporcionó ningún token de recuperación.");
+      setValidationError("No se proporcionó ningún enlace de recuperación válido.");
     }
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [token]);
 
   // 2. ENVIAR NUEVA CONTRASEÑA
@@ -85,6 +108,8 @@ export const ResetPasswordScreen: React.FC<ResetPasswordScreenProps> = ({
     }
 
     setIsSubmitting(true);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
 
     try {
       const res = await fetch(`${getApiUrl()}/api/auth/reset-password`, {
@@ -94,9 +119,16 @@ export const ResetPasswordScreen: React.FC<ResetPasswordScreenProps> = ({
           token,
           newPassword,
         }),
+        signal: controller.signal,
       });
 
-      const data = await res.json();
+      const rawText = await res.text();
+      let data: any = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        data = { error: "El servidor devolvió una respuesta inválida. Intenta de nuevo." };
+      }
 
       if (!res.ok) {
         throw new Error(data.error || "No se pudo actualizar la contraseña.");
@@ -105,8 +137,13 @@ export const ResetPasswordScreen: React.FC<ResetPasswordScreenProps> = ({
       setIsSuccess(true);
     } catch (err: any) {
       console.error("Error al actualizar contraseña:", err);
-      setSubmitError(err.message || "Ocurrió un error al actualizar la contraseña.");
+      setSubmitError(
+        err?.name === "AbortError"
+          ? "El servidor tardó demasiado en responder. Intenta de nuevo."
+          : err.message || "Ocurrió un error al actualizar la contraseña."
+      );
     } finally {
+      clearTimeout(timer);
       setIsSubmitting(false);
     }
   };

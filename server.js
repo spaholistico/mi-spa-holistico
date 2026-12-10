@@ -317,7 +317,7 @@ async function sendRecoveryEmail({ to, subject, text, html }) {
   }
 }
 
-// 1. SOLICITUD: Genera token criptográfico y envía el enlace temporal
+// 1. SOLICITUD: Genera token criptográfico único y envía enlace de recuperación por correo
 app.post('/api/auth/forgot-password', async (req, res) => {
   const { email } = req.body;
 
@@ -341,64 +341,54 @@ app.post('/api/auth/forgot-password', async (req, res) => {
 
     const usuario = result.rows[0];
 
-    // Generar código numérico de 6 dígitos seguro (100000 a 999999)
-    const resetCode = crypto.randomInt(100000, 1000000).toString();
+    // Generar token criptográfico único (64 caracteres hexadecimales)
+    const resetToken = crypto.randomBytes(32).toString('hex');
 
-    // Asignar fecha de expiración: 15 minutos por seguridad estándar OTP
-    const expira = new Date(Date.now() + 15 * 60 * 1000);
+    // Expiración del enlace único: 30 minutos
+    const expira = new Date(Date.now() + 30 * 60 * 1000);
 
-    // Guardar el código en la base de datos
+    // Guardar el token único en la base de datos
     await pool.query(
       'UPDATE usuarios SET reset_token = $1, reset_token_expira = $2 WHERE id = $3',
-      [resetCode, expira, usuario.id]
+      [resetToken, expira, usuario.id]
     );
 
-    // Construir enlace alternativo por si el usuario prefiere hacer clic
+    // Construir enlace único de un solo uso
     const clientOrigin = req.headers.origin || req.headers.referer || 'http://localhost:3000';
-    const baseUrl = clientOrigin.replace(/\/$/, '');
-    const resetUrl = `${baseUrl}/?reset_token=${resetCode}&email=${encodeURIComponent(usuario.email)}`;
+    const baseUrl = clientOrigin.replace(/\/+$/, '');
+    const resetUrl = `${baseUrl}/?reset_token=${resetToken}`;
 
-    console.log('\n======================================================');
-    console.log('🔢 CÓDIGO DE RECUPERACIÓN DE 6 DÍGITOS GENERADO');
-    console.log(`👤 Usuario: ${usuario.nombre} (${usuario.email})`);
-    console.log(`🎟️ Código 6 Dígitos: [ ${resetCode} ]`);
-    console.log(`⏱️ Expiración: ${expira.toLocaleString()}`);
-    console.log(`🔗 Enlace Alternativo: ${resetUrl}`);
-    console.log('======================================================\n');
-
-    // Envío del correo (Resend / Brevo HTTPS o Gmail/SMTP con timeout corto)
+    // Envío del correo con el enlace único (Resend / Brevo HTTPS o Gmail/SMTP)
     const { emailSent, emailError } = await sendRecoveryEmail({
       to: usuario.email,
-      subject: `Código de Recuperación: ${resetCode} — Mi Spa Holístico`,
-      text: `Hola ${usuario.nombre},\n\nTu código de verificación de 6 dígitos para restablecer tu contraseña en Mi Spa Holístico es:\n\n${resetCode}\n\n(Este código es válido durante 15 minutos).\n\nTambién puedes usar este enlace directo:\n${resetUrl}\n\nSi no solicitaste este código, puedes ignorar este mensaje.`,
+      subject: 'Restablece tu Contraseña — Mi Spa Holístico',
+      text: `Hola ${usuario.nombre},\n\nHemos recibido una solicitud para restablecer tu contraseña en Mi Spa Holístico.\n\nAbre el siguiente enlace único para crear tu nueva contraseña (válido por 30 minutos y de un solo uso):\n${resetUrl}\n\nSi no realizaste esta solicitud, puedes ignorar este mensaje.`,
       html: `
         <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; background-color: #f8fafc; padding: 24px; border-radius: 16px; border: 1px solid #e2e8f0;">
           <div style="text-align: center; margin-bottom: 24px;">
             <h1 style="color: #034b75; margin-bottom: 4px; font-size: 24px;">Mi Spa Holístico</h1>
-            <p style="color: #64748b; font-size: 14px; margin: 0;">Santuario de Salud & Bienestar</p>
+            <p style="color: #64748b; font-size: 14px; margin: 0;">Santuario de Salud &amp; Bienestar</p>
           </div>
           <div style="background-color: #ffffff; padding: 28px; border-radius: 12px; border: 1px solid #e2e8f0; text-align: center;">
             <h2 style="color: #0f172a; font-size: 18px; margin-top: 0;">Hola, ${usuario.nombre}</h2>
-            <p style="color: #475569; font-size: 15px; line-height: 1.6; margin-bottom: 20px;">
-              Hemos recibido una solicitud para restablecer tu contraseña. Usa el siguiente código de 6 dígitos en la aplicación:
+            <p style="color: #475569; font-size: 15px; line-height: 1.6; margin-bottom: 24px;">
+              Hemos recibido una solicitud para restablecer tu contraseña. Haz clic en el botón de abajo para acceder a tu enlace único y crear una nueva clave:
             </p>
-            
-            <div style="background-color: #f0f7ff; border: 2px dashed #0284c7; border-radius: 12px; padding: 18px 24px; margin: 20px auto; max-width: 320px;">
-              <p style="color: #0369a1; font-size: 12px; text-transform: uppercase; letter-spacing: 1.5px; margin: 0 0 6px 0; font-weight: bold;">Código de Verificación</p>
-              <div style="font-size: 38px; font-weight: 800; letter-spacing: 8px; color: #034b75; font-family: monospace;">
-                ${resetCode}
-              </div>
-              <p style="color: #64748b; font-size: 12px; margin: 6px 0 0 0;">Válido durante 15 minutos</p>
-            </div>
 
-            <p style="color: #64748b; font-size: 13px; line-height: 1.5; margin-top: 24px;">
-              O si prefieres, pulsa el botón directo para cambiarla automáticamente:
-            </p>
-            <div style="margin: 16px 0;">
-              <a href="${resetUrl}" style="background-color: #0284c7; color: #ffffff; padding: 12px 28px; text-decoration: none; border-radius: 50px; font-weight: bold; font-size: 14px; display: inline-block;">
+            <div style="margin: 24px 0;">
+              <a href="${resetUrl}" style="background-color: #0284c7; color: #ffffff; padding: 14px 32px; text-decoration: none; border-radius: 50px; font-weight: bold; font-size: 15px; display: inline-block;">
                 Restablecer Mi Contraseña
               </a>
             </div>
+
+            <p style="color: #64748b; font-size: 12px; margin: 16px 0 8px 0;">
+              Este enlace es de <strong>un solo uso</strong> y expira en <strong>30 minutos</strong>.
+            </p>
+
+            <p style="color: #64748b; font-size: 12px; line-height: 1.5; word-break: break-all; background-color: #f0f7ff; padding: 12px; border-radius: 8px; margin-top: 16px;">
+              Si el botón no funciona, copia y pega este enlace en tu navegador:<br />
+              <a href="${resetUrl}" style="color: #0369a1;">${resetUrl}</a>
+            </p>
 
             <p style="color: #94a3b8; font-size: 12px; margin-top: 24px; border-top: 1px solid #f1f5f9; padding-top: 14px;">
               Si no realizaste esta solicitud, puedes ignorar este correo; tu cuenta permanece completamente segura.
@@ -416,7 +406,7 @@ app.post('/api/auth/forgot-password', async (req, res) => {
 
     res.json({
       status: 'success',
-      message: `Hemos enviado un código de 6 dígitos a ${usuario.email}. Ingrésalo a continuación para crear tu nueva contraseña.`,
+      message: `Hemos enviado un enlace único de recuperación a ${usuario.email}. Revisa tu bandeja de entrada o spam y haz clic en él para crear tu nueva contraseña.`,
       emailSent: true,
       email: usuario.email,
     });
@@ -427,43 +417,7 @@ app.post('/api/auth/forgot-password', async (req, res) => {
   }
 });
 
-// 2. VALIDACIÓN: Comprueba el código de 6 dígitos junto con el correo
-app.post('/api/auth/verify-reset-code', async (req, res) => {
-  const { email, code } = req.body;
-
-  if (!email || !code) {
-    return res.status(400).json({ valid: false, error: 'Correo y código de 6 dígitos son obligatorios.' });
-  }
-
-  const cleanEmail = email.trim().toLowerCase();
-  const cleanCode = code.toString().trim();
-
-  try {
-    const result = await pool.query(
-      'SELECT id, nombre, email, reset_token_expira FROM usuarios WHERE LOWER(email) = $1 AND reset_token = $2 AND reset_token_expira > NOW()',
-      [cleanEmail, cleanCode]
-    );
-
-    if (result.rows.length === 0) {
-      return res.status(400).json({
-        valid: false,
-        error: 'El código de 6 dígitos es incorrecto o ha expirado. Por favor verifica o solicita uno nuevo.'
-      });
-    }
-
-    const usuario = result.rows[0];
-    res.json({
-      valid: true,
-      email: usuario.email,
-      nombre: usuario.nombre
-    });
-  } catch (error) {
-    console.error('Error al verificar código:', error);
-    res.status(500).json({ valid: false, error: 'Error del servidor al verificar el código.' });
-  }
-});
-
-// 3. VALIDACIÓN POR TOKEN (compatibilidad con clics en enlaces directos)
+// 2. VALIDACIÓN DEL ENLACE ÚNICO (TOKEN)
 app.get('/api/auth/verify-reset-token/:token', async (req, res) => {
   const { token } = req.params;
 
@@ -476,7 +430,7 @@ app.get('/api/auth/verify-reset-token/:token', async (req, res) => {
     if (result.rows.length === 0) {
       return res.status(400).json({
         valid: false,
-        error: 'El enlace o código es inválido o ha expirado. Por favor solicita uno nuevo.'
+        error: 'El enlace de recuperación es inválido, ya fue usado o ha expirado. Por favor solicita uno nuevo.'
       });
     }
 
@@ -488,17 +442,17 @@ app.get('/api/auth/verify-reset-token/:token', async (req, res) => {
     });
   } catch (error) {
     console.error('Error al verificar token:', error);
-    res.status(500).json({ valid: false, error: 'Error del servidor al verificar el token.' });
+    res.status(500).json({ valid: false, error: 'Error del servidor al verificar el enlace.' });
   }
 });
 
-// 4. ACTUALIZACIÓN: Encripta la nueva clave e invalida el código de 6 dígitos
+// 3. ACTUALIZACIÓN: Encripta la nueva clave e invalida el enlace único de inmediato
 app.post('/api/auth/reset-password', async (req, res) => {
-  const { email, code, token, newPassword } = req.body;
-  const effectiveCode = (code || token || '').toString().trim();
+  const { token, newPassword } = req.body;
+  const cleanToken = (token || '').toString().trim();
 
-  if (!effectiveCode || !newPassword) {
-    return res.status(400).json({ error: 'El código de 6 dígitos y la nueva contraseña son obligatorios.' });
+  if (!cleanToken || !newPassword) {
+    return res.status(400).json({ error: 'El enlace de recuperación y la nueva contraseña son obligatorios.' });
   }
 
   if (newPassword.length < 4) {
@@ -506,22 +460,14 @@ app.post('/api/auth/reset-password', async (req, res) => {
   }
 
   try {
-    let result;
-    if (email) {
-      result = await pool.query(
-        'SELECT id, nombre, email FROM usuarios WHERE LOWER(email) = $1 AND reset_token = $2 AND reset_token_expira > NOW()',
-        [email.trim().toLowerCase(), effectiveCode]
-      );
-    } else {
-      result = await pool.query(
-        'SELECT id, nombre, email FROM usuarios WHERE reset_token = $1 AND reset_token_expira > NOW()',
-        [effectiveCode]
-      );
-    }
+    const result = await pool.query(
+      'SELECT id, nombre, email FROM usuarios WHERE reset_token = $1 AND reset_token_expira > NOW()',
+      [cleanToken]
+    );
 
     if (result.rows.length === 0) {
       return res.status(400).json({
-        error: 'El código de 6 dígitos es incorrecto o ha expirado. Por favor solicita uno nuevo.'
+        error: 'El enlace de recuperación es inválido, ya fue usado o ha expirado. Por favor solicita uno nuevo.'
       });
     }
 
@@ -531,13 +477,11 @@ app.post('/api/auth/reset-password', async (req, res) => {
     const salt = await bcrypt.genSalt(10);
     const clave_encriptada = await bcrypt.hash(newPassword, salt);
 
-    // Actualizar contraseña e INVALIDAR token inmediatamente (elimina reutilización)
+    // Actualizar contraseña e INVALIDAR token inmediatamente (un solo uso)
     await pool.query(
       'UPDATE usuarios SET clave_encriptada = $1, reset_token = NULL, reset_token_expira = NULL WHERE id = $2',
       [clave_encriptada, usuario.id]
     );
-
-    console.log(`✓ Contraseña restablecida exitosamente con código para el usuario ${usuario.email}.`);
 
     res.json({
       status: 'success',
